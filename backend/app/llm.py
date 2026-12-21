@@ -192,7 +192,7 @@ class ChatCompletionResult:
 
 
 class LLMClient:
-    """OpenAI-compatible async client tailored for DeepSeek (chat & reasoner)."""
+    """Async HTTP client for standard /chat/completions endpoints (DeepSeek, SiliconFlow, DashScope, Ollama, vLLM, etc.)."""
 
     def __init__(
         self,
@@ -274,7 +274,7 @@ class LLMClient:
             record_call("llm")
             response = await client.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
             if response.status_code in (400, 422) and (extra_body or response_format):
-                # Fallback cleanly if a third-party OpenAI-compatible provider rejects extra_body/response_format
+                # Fallback cleanly if a third-party model endpoint rejects extra_body/response_format
                 fallback_payload = self._build_payload(
                     messages,
                     tools=tools,
@@ -432,7 +432,7 @@ class LLMClient:
 
 
 class EmbeddingClient:
-    """Optional OpenAI-compatible embedding client; returns None cleanly when unconfigured."""
+    """Optional async HTTP client for standard /embeddings endpoints; returns None cleanly when unconfigured."""
 
     def __init__(
         self,

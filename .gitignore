@@ -41,6 +41,7 @@ examples/evaluation/table_source_rows.jsonl
 
 # Internal working notes, handoff docs & legacy prototypes (kept locally only)
 docs/RAG-*.md
+!docs/rag-pipeline.md
 docs/平台与RAG落地评估*.md
 京津冀城市韧性_cloud_supabase_版本.html
 

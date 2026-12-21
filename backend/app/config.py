@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     raster_preview_max_dimension: int = 2048
     platform_admin_username: str = ""
 
-    # Unified LLM configuration (DeepSeek-first, OpenAI-compatible)
+    # Unified LLM configuration (standard /chat/completions HTTP protocol: DeepSeek, SiliconFlow, DashScope, Ollama, vLLM, etc.)
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-m3"
     embedding_dimensions: int = 1024
 
-    # Optional Rerank API configuration (OpenAI/Cohere/Jina/SiliconFlow `/rerank` compatible; falls back to built-in academic reranker)
+    # Optional Rerank API configuration (standard /rerank HTTP protocol: SiliconFlow / BGE-Reranker / Jina / Cohere; falls back to built-in academic reranker)
     rerank_base_url: str = ""
     rerank_api_key: str = ""
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     doc_parser_api_key: str = ""
     doc_parser_timeout_seconds: int = 180
 
-    # Optional Plan A: Cloud Formula/Layout-to-LaTeX API (OpenAI-compatible VLM such as Qwen-VL / GPT-4o / Gemini, or MinerU)
+    # Optional Plan A: Cloud Formula/Layout-to-LaTeX API (multimodal VLM over standard /chat/completions image input, e.g. Qwen-VL)
     # Triggered on-demand ONLY for PDF pages with dense mathematical formulas; gracefully skipped when unset.
     formula_parser_mode: str = "auto"  # auto | vlm | off
     formula_vlm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"

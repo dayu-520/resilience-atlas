@@ -108,7 +108,7 @@ def _build_snippet(content: str, max_chars: int = 1000, *, is_table: bool = Fals
 
 
 async def _call_external_rerank(query: str, passages: list[str]) -> list[float] | None:
-    """Call OpenAI/Cohere/Jina/SiliconFlow `/rerank` endpoint when `RERANK_API_KEY` is configured."""
+    """Call standard `/rerank` endpoint (SiliconFlow / BGE-Reranker / Jina / Cohere) when `RERANK_API_KEY` is configured."""
     if not settings.rerank_configured or not passages:
         return None
     base = settings.rerank_base_url.strip().rstrip("/")

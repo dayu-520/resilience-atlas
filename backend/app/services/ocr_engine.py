@@ -1,6 +1,6 @@
 """
 Dual-engine OCR pipeline for scanned / image-only / hybrid PDF pages:
-  1. Cloud Vision-Language Model (OpenAI-compatible API, e.g. SiliconFlow Qwen3-VL / DeepSeek-OCR)
+  1. Cloud Vision-Language Model (standard multimodal `/chat/completions` HTTP API, e.g. SiliconFlow Qwen-VL / DeepSeek-OCR)
      with bounded concurrency, permanent vs. transient error classification, and exponential backoff.
   2. Local offline RapidOCR (PP-OCRv4 ONNX via `rapidocr-onnxruntime`, pure CPU, zero API cost)
      used automatically as fallback whenever cloud VLM is unavailable, rate-limited, or fails on

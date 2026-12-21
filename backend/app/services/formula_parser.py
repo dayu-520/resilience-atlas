@@ -3,8 +3,8 @@ Plan A: On-demand Cloud Vision / Formula-to-LaTeX Page Enhancer.
 
 Detects PDF pages that contain dense mathematical formulas (Unicode Private-Use-Area math symbols
 from MathType / Founder Apabi, dense operators like ∑ ∫ ≥ ≤ ∈, or numbered equations), renders
-ONLY those pages to PNG, and transcribes them via an OpenAI-compatible multimodal VLM API
-(e.g. Qwen-VL / GPT-4o / Gemini) into clean Markdown with `$...$` inline and `$$...$$` display LaTeX.
+ONLY those pages to PNG, and transcribes them via a multimodal VLM `/chat/completions` API
+(e.g. Qwen-VL on DashScope or SiliconFlow) into clean Markdown with `$...$` inline and `$$...$$` display LaTeX.
 
 When `FORMULA_VLM_API_KEY` is not configured, this module is a fast zero-cost no-op.
 """
@@ -238,7 +238,7 @@ def page_has_dense_formulas(page_dict: dict, page_text: str) -> bool:
 
 
 def transcribe_formula_page_vlm(png_bytes: bytes) -> str | None:
-    """Call OpenAI-compatible Vision API to transcribe a formula-heavy PDF page into LaTeX Markdown."""
+    """Call multimodal Vision API to transcribe a formula-heavy PDF page into LaTeX Markdown."""
     if not settings.formula_parser_configured:
         return None
 

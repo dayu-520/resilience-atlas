@@ -1,19 +1,52 @@
+# Dependencies & package manager caches
 node_modules/
 .pnpm-store/
-build/
-*.egg-info/
-dist/
-.vite/
-*.tsbuildinfo
-frontend/vite.config.js
-frontend/vite.config.d.ts
-frontend/*-preview.png
-.env
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
+
+# Build & test caches
+build/
+dist/
+.vite/
+*.tsbuildinfo
 .pytest_cache/
 .ruff_cache/
-backend/data/
 backend/.coverage
+frontend/vite.config.js
+frontend/vite.config.d.ts
+frontend/*-preview.png
 
+# Secrets & environment configuration (never commit real keys)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+
+# Local runtime data, database backups & evaluation runs
+backend/data/
+backend/eval_datasets/
+backend/eval_runs/
+examples/evaluation/low_altitude*.jsonl
+examples/evaluation/table_source_rows.jsonl
+*.dump
+*.bak
+*.sqlite
+*.sqlite3
+
+# Internal working notes, handoff docs & legacy prototypes (kept locally only)
+docs/RAG-*.md
+docs/平台与RAG落地评估*.md
+京津冀城市韧性_cloud_supabase_版本.html
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

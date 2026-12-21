@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgis/postgis:16-3.4
+    build: ./infra/postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-resilience_atlas}
       POSTGRES_USER: ${POSTGRES_USER:-resilience}
@@ -15,7 +15,7 @@ services:
       retries: 20
 
   minio:
-    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    image: pgsty/silo:latest
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-resilience}
@@ -25,7 +25,7 @@ services:
     ports:
       - "127.0.0.1:9001:9001"
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || wget -q -O /dev/null http://127.0.0.1:9000/minio/health/live || mc ready local"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -33,6 +33,7 @@ services:
   api:
     build: ./backend
     environment:
+      PYTHONPATH: /app
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-resilience}:${POSTGRES_PASSWORD:-resilience-dev}@postgres:5432/${POSTGRES_DB:-resilience_atlas}
       JWT_SECRET: ${JWT_SECRET:-development-only-secret-change-me}
       PLATFORM_ADMIN_USERNAME: ${PLATFORM_ADMIN_USERNAME:-}
@@ -43,6 +44,32 @@ services:
       S3_BUCKET: datasets
       RASTER_PREVIEW_MAX_DIMENSION: ${RASTER_PREVIEW_MAX_DIMENSION:-2048}
       CORS_ORIGINS: '["http://localhost:5173", "http://localhost:8080"]'
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-120}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
+      RERANK_BASE_URL: ${RERANK_BASE_URL:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_MODEL: ${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
+      DOC_PARSER_PROVIDER: ${DOC_PARSER_PROVIDER:-builtin}
+      DOC_PARSER_BASE_URL: ${DOC_PARSER_BASE_URL:-}
+      DOC_PARSER_API_KEY: ${DOC_PARSER_API_KEY:-}
+      FORMULA_PARSER_MODE: ${FORMULA_PARSER_MODE:-auto}
+      FORMULA_VLM_BASE_URL: ${FORMULA_VLM_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      FORMULA_VLM_API_KEY: ${FORMULA_VLM_API_KEY:-}
+      FORMULA_VLM_MODEL: ${FORMULA_VLM_MODEL:-qwen-vl-max}
+      INGEST_WORKERS: ${INGEST_WORKERS:-2}
+      OCR_ENGINE_MODE: ${OCR_ENGINE_MODE:-local}
+      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-}
+      OCR_VLM_API_KEY: ${OCR_VLM_API_KEY:-}
+      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-}
+      OCR_VLM_MAX_PAGES: ${OCR_VLM_MAX_PAGES:-80}
+      OCR_VLM_TIMEOUT_SECONDS: ${OCR_VLM_TIMEOUT_SECONDS:-90}
+      OCR_VLM_CONCURRENCY: ${OCR_VLM_CONCURRENCY:-2}
     volumes:
       - ./backend:/app
     ports:
@@ -66,4 +93,3 @@ services:
 volumes:
   postgres_data:
   minio_data:
-

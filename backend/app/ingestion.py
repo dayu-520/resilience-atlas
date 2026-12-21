@@ -120,9 +120,21 @@ def ingest_vector(
     storage.put_bytes(source_key, source_bytes, source_type)
     storage.put_bytes(preview_key, preview, "application/geo+json")
 
+    geom_set = set(geometry_types)
+    if len(geometry_types) == 1:
+        normalized_geom_type = geometry_types[0]
+    elif geom_set <= {"LineString", "MultiLineString"}:
+        normalized_geom_type = "MultiLineString"
+    elif geom_set <= {"Polygon", "MultiPolygon"}:
+        normalized_geom_type = "MultiPolygon"
+    elif geom_set <= {"Point", "MultiPoint"}:
+        normalized_geom_type = "MultiPoint"
+    else:
+        normalized_geom_type = "Mixed"
+
     return IngestResult(
         type=DatasetType.vector,
-        geometry_type=geometry_types[0] if len(geometry_types) == 1 else "Mixed",
+        geometry_type=normalized_geom_type,
         source_crs=source_crs,
         bounds=_bounds_dict(total),
         footprint_wkt=box(*total).wkt,

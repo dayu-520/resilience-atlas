@@ -94,9 +94,29 @@ export const localRepository = {
         const ne = proj4(from, 'EPSG:4326', [east, north])
         ;[west, south, east, north] = [sw[0], sw[1], ne[0], ne[1]]
       }
-      const min = Number(raster.mins?.[0] ?? 0)
-      const max = Number(raster.maxs?.[0] ?? 100)
-      const meta = makeMeta({ id, name, type: 'raster', bounds: { west, south, east, north }, fields: [], statistics: { min, max, bands: 1 }, source_crs: projection ? `EPSG:${projection.replace(/^EPSG:/i, '')}` : null, source_filename: file.name, size_bytes: file.size })
+      const rasterWidth = Number(raster.width || 0)
+      const rasterHeight = Number(raster.height || 0)
+      const rasterNoData = typeof raster.noDataValue === 'number' ? raster.noDataValue : undefined
+      const band = (raster.values as Array<ArrayLike<ArrayLike<number>>> | undefined)?.[0]
+      const sampled: number[] = []
+      if (band && rasterWidth > 0 && rasterHeight > 0) {
+        const step = Math.max(1, Math.floor(Math.sqrt((rasterWidth * rasterHeight) / 4096)))
+        for (let y = 0; y < rasterHeight; y += step) {
+          const row = band[y]
+          if (!row) continue
+          for (let x = 0; x < rasterWidth; x += step) {
+            const v = Number(row[x])
+            if (Number.isFinite(v) && v !== rasterNoData) sampled.push(v)
+          }
+        }
+      }
+      sampled.sort((a, b) => a - b)
+      const quantiles = sampled.length
+        ? Array.from({ length: 13 }, (_, idx) => sampled[Math.min(sampled.length - 1, Math.floor((idx / 12) * (sampled.length - 1)))])
+        : []
+      const min = Number(raster.mins?.[0] ?? (sampled.length ? sampled[0] : 0))
+      const max = Number(raster.maxs?.[0] ?? (sampled.length ? sampled[sampled.length - 1] : 100))
+      const meta = makeMeta({ id, name, type: 'raster', bounds: { west, south, east, north }, fields: [], statistics: { min, max, bands: 1, quantiles }, source_crs: projection ? `EPSG:${projection.replace(/^EPSG:/i, '')}` : null, source_filename: file.name, size_bytes: file.size })
       record = { meta, preview: buffer, source }
     } else {
       let collection: FeatureCollection

@@ -1,0 +1,3509 @@
+/* ==========================================================================
+ * Unified Industrial Ceramic & Silk Glass Design System
+ * Inspired by Juice Lab ZIXO — Precision Architectural Restraint
+ *
+ * Light Mode ("Alabaster Ceramic"):
+ *   Soft misty silver-grey canvas -> 26px floating satin porcelain shell ->
+ *   borderless luminance-stepped white ceramic tiles -> single Matte Charcoal
+ *   (#323438) primary anchor -> silk pearl champagne & prismatic opal cards
+ *   tucked behind a true frosted glass shelf.
+ *
+ * Dark Mode ("Obsidian Titanium"):
+ *   Pure neutral graphite-obsidian mist (zero neon, zero tacky yellow-gold) ->
+ *   26px matte obsidian ceramic shell with hairline titanium specular rim ->
+ *   3-4% luminance-stepped matte graphite surfaces -> single Warm Platinum
+ *   (#ECEEF2) primary anchor -> brushed warm titanium & moonstone prism cards
+ *   tucked behind a deep smoked frosted glass shelf.
+ * ========================================================================== */
+
+:root,
+html[data-theme='light'] {
+  color-scheme: light;
+  --font-sans: "Inter", "SF Pro Display", "PingFang SC", "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-serif: var(--font-sans);
+
+  /* Canvas & Surface Ladder (Sculpted Misty Studio Silver-Alabaster — NOT flat white!) */
+  --bg: #d4d8df;
+  --bg-backdrop:
+    radial-gradient(ellipse 68% 58% at 14% 6%, rgba(255, 255, 255, 0.72), transparent 60%),
+    radial-gradient(ellipse 56% 52% at 88% 90%, rgba(186, 193, 206, 0.78), transparent 62%),
+    radial-gradient(ellipse 50% 42% at 72% 14%, rgba(235, 224, 212, 0.45), transparent 60%),
+    linear-gradient(148deg, #d7dbe2 0%, #e1e4ea 46%, #cfd4dc 100%);
+  --shell-bg:
+    radial-gradient(ellipse 72% 40% at 54% 0%, rgba(255, 255, 255, 0.94), transparent 68%),
+    linear-gradient(172deg, #edeff3 0%, #e2e5eb 52%, #d9dde5 100%);
+  --panel: #eceef2;
+  --panel-2: rgba(255, 255, 255, 0.86);
+  --panel-3: #dcdfe6;
+  --glass: rgba(242, 244, 248, 0.64);
+  --glass-strong: rgba(252, 253, 255, 0.78);
+  --champagne-surface: linear-gradient(135deg, #fffdf8 0%, #efe5d2 100%);
+
+  /* Single High-Contrast Anchor (Matte Charcoal) */
+  --ink: #323438;
+  --ink-2: #232529;
+  --ink-text: #ffffff;
+  --blue: #323438;
+  --blue-2: #1f2125;
+  --accent: #323438;
+
+  /* Hairline Neutral Lines & Specular Rim */
+  --line: rgba(18, 22, 30, 0.055);
+  --line-strong: rgba(18, 22, 30, 0.11);
+  --border-subtle: rgba(18, 22, 30, 0.06);
+  --gold-rim: rgba(18, 22, 30, 0.16);
+  --inner-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96);
+
+  /* Typography */
+  --text: #1c1f24;
+  --text-primary: #1c1f24;
+  --text-secondary: #5c626d;
+  --muted: #8c929e;
+
+  /* Restrained Micro-Semantic Accents (only for 10px indicators/trends) */
+  --green: #26a269;
+  --cyan: #2a8c82;
+  --amber: #8a7352;
+  --amber-strong: #6b5639;
+  --red: #d46268;
+
+  /* Diffused Ceramic Shadows (Top-Left Soft Key Light) */
+  --shadow:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 12px 32px -8px rgba(15, 23, 42, 0.08),
+    0 28px 64px -16px rgba(15, 23, 42, 0.07);
+  --shadow-soft:
+    0 1px 2px rgba(15, 23, 42, 0.025),
+    0 8px 22px -6px rgba(15, 23, 42, 0.055);
+  --shadow-tile:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 2px 5px rgba(15, 23, 42, 0.025),
+    0 8px 20px -8px rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --font-sans: "Inter", "SF Pro Display", "PingFang SC", "Segoe UI", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-serif: var(--font-sans);
+
+  /* Pure Neutral Obsidian Ceramic Ladder with Sculpted Studio Mist */
+  --bg: #08090c;
+  --bg-backdrop:
+    radial-gradient(ellipse 68% 58% at 14% 6%, rgba(255, 255, 255, 0.055), transparent 58%),
+    radial-gradient(ellipse 58% 52% at 88% 92%, rgba(155, 168, 196, 0.05), transparent 58%),
+    linear-gradient(150deg, #07080b 0%, #0e1015 50%, #08090d 100%);
+  --shell-bg:
+    radial-gradient(ellipse 70% 38% at 54% 0%, rgba(255, 255, 255, 0.055), transparent 66%),
+    linear-gradient(175deg, rgba(22, 24, 30, 0.96) 0%, rgba(14, 16, 21, 0.98) 100%);
+  --panel: #13151b;
+  --panel-2: rgba(28, 31, 39, 0.86);
+  --panel-3: #222630;
+  --glass: rgba(20, 22, 28, 0.72);
+  --glass-strong: rgba(26, 29, 36, 0.84);
+  --champagne-surface: linear-gradient(135deg, #272522 0%, #1a1c22 100%);
+
+  /* Single High-Contrast Anchor (Warm Platinum Silk — Mirror of Light Charcoal) */
+  --ink: #eceef2;
+  --ink-2: #ffffff;
+  --ink-text: #14161a;
+  --blue: #e4e7ec;
+  --blue-2: #ffffff;
+  --accent: #eceef2;
+
+  /* Hairline Titanium Rim */
+  --line: rgba(255, 255, 255, 0.065);
+  --line-strong: rgba(255, 255, 255, 0.12);
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --gold-rim: rgba(255, 255, 255, 0.18);
+  --inner-rim: inset 0 1px 0 rgba(255, 255, 255, 0.095);
+
+  /* Typography */
+  --text: #f1f3f6;
+  --text-primary: #f1f3f6;
+  --text-secondary: #a2a9b6;
+  --muted: #6f7683;
+
+  /* Restrained Micro-Semantic Accents */
+  --green: #38c17d;
+  --cyan: #59b8ae;
+  --amber: #c7b494;
+  --amber-strong: #dfd0b6;
+  --red: #e57379;
+
+  /* Deep Ambient Obsidian Shadows */
+  --shadow:
+    0 1px 2px rgba(0, 0, 0, 0.45),
+    0 16px 40px -8px rgba(0, 0, 0, 0.56),
+    0 32px 72px -16px rgba(0, 0, 0, 0.65);
+  --shadow-soft:
+    0 2px 8px rgba(0, 0, 0, 0.32),
+    0 10px 26px -8px rgba(0, 0, 0, 0.44);
+  --shadow-tile:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 4px 14px rgba(0, 0, 0, 0.34);
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-backdrop);
+  color: var(--text);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-variant-numeric: tabular-nums;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(50, 52, 56, 0.28);
+}
+
+html[data-theme='dark'] button:focus-visible,
+html[data-theme='dark'] input:focus-visible,
+html[data-theme='dark'] select:focus-visible,
+html[data-theme='dark'] textarea:focus-visible {
+  box-shadow: 0 0 0 2px rgba(236, 238, 242, 0.34);
+}
+
+input[type='range'] {
+  accent-color: var(--ink) !important;
+}
+
+/* ==========================================================================
+ * 1. Unified Tactile Buttons, Pills, Brand Mark & Modals
+ * ========================================================================== */
+.brand-mark {
+  border: 1px solid var(--line-strong) !important;
+  border-radius: 13px !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.brand-mark i {
+  border-color: var(--text) !important;
+  opacity: 0.85;
+}
+
+.brand-mark i:nth-child(3) {
+  background: var(--text) !important;
+  box-shadow: none !important;
+}
+
+.primary-button {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  border: 1px solid transparent !important;
+  border-radius: 999px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em;
+  box-shadow:
+    var(--inner-rim),
+    0 8px 20px -6px rgba(15, 23, 42, 0.28) !important;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background 0.18s ease, box-shadow 0.18s ease !important;
+}
+
+.primary-button:hover:not(:disabled) {
+  background: var(--ink-2) !important;
+  transform: translateY(-1px);
+  filter: none !important;
+  box-shadow:
+    var(--inner-rim),
+    0 12px 26px -6px rgba(15, 23, 42, 0.34) !important;
+}
+
+html[data-theme='dark'] .primary-button {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 8px 24px -6px rgba(0, 0, 0, 0.55) !important;
+}
+
+.primary-button:disabled {
+  opacity: 0.42 !important;
+  cursor: not-allowed;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.secondary-button,
+.small-button {
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 999px !important;
+  font-weight: 500 !important;
+  box-shadow: var(--shadow-tile) !important;
+  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease !important;
+}
+
+.secondary-button:hover:not(:disabled),
+.small-button:hover:not(:disabled) {
+  background: var(--panel-2) !important;
+  border-color: var(--line-strong) !important;
+  transform: translateY(-1px);
+}
+
+.text-button {
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+}
+
+.text-button:hover {
+  color: var(--text) !important;
+}
+
+/* Modals — Floating Porcelain / Obsidian Ceramic Dialogs */
+.modal-backdrop {
+  background: rgba(15, 18, 24, 0.32) !important;
+  backdrop-filter: blur(12px) saturate(130%) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(130%) !important;
+}
+
+html[data-theme='dark'] .modal-backdrop {
+  background: rgba(4, 5, 8, 0.62) !important;
+}
+
+.upload-modal,
+.reader-modal {
+  border-radius: 24px !important;
+  border: 1px solid rgba(255, 255, 255, 0.86) !important;
+  background: var(--shell-bg) !important;
+  box-shadow: var(--shadow) !important;
+}
+
+html[data-theme='dark'] .upload-modal,
+html[data-theme='dark'] .reader-modal {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.upload-modal header,
+.reader-modal header {
+  border-bottom: 1px solid var(--line) !important;
+}
+
+.upload-modal header span {
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.upload-modal header h2 {
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+}
+
+.toast {
+  border-radius: 999px !important;
+  padding: 10px 18px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--glass-strong) !important;
+  backdrop-filter: blur(22px) saturate(160%) !important;
+  box-shadow: var(--shadow) !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}
+
+html[data-theme='dark'] .toast {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* ==========================================================================
+ * 2. Auth Screen — Misty Alabaster / Obsidian Titanium Editorial Portal
+ * ========================================================================== */
+.auth-page {
+  background: var(--bg-backdrop) !important;
+  color: var(--text) !important;
+}
+
+.auth-hero::after {
+  background-image:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px) !important;
+  opacity: 0.7;
+}
+
+.auth-theme-toggle {
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--glass-strong) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.auth-theme-toggle svg {
+  color: var(--text) !important;
+}
+
+html[data-theme='dark'] .auth-theme-toggle {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  background: rgba(26, 29, 36, 0.82) !important;
+}
+
+.auth-card,
+.auth-form-card {
+  border-radius: 26px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--shell-bg) !important;
+  backdrop-filter: blur(28px) saturate(160%) !important;
+  box-shadow: var(--shadow) !important;
+}
+
+html[data-theme='dark'] .auth-card,
+html[data-theme='dark'] .auth-form-card {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.auth-badge,
+.auth-pill,
+.auth-hero-pill {
+  border: 1px solid var(--line) !important;
+  background: var(--panel-2) !important;
+  color: var(--text-secondary) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.auth-tabs {
+  background: var(--panel-3) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 999px !important;
+  padding: 4px !important;
+}
+
+.auth-tabs button {
+  border-radius: 999px !important;
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+}
+
+.auth-tabs button.active {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.auth-brand {
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--glass-strong) !important;
+  box-shadow: var(--inner-rim), var(--shadow-soft) !important;
+}
+
+html[data-theme='dark'] .auth-brand {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  background: rgba(24, 27, 33, 0.78) !important;
+}
+
+.auth-brand-text span {
+  font-weight: 600 !important;
+  letter-spacing: -0.015em !important;
+  color: var(--text) !important;
+}
+
+.auth-brand-text small {
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+}
+
+.eyebrow {
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--panel-2) !important;
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .eyebrow {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  background: rgba(28, 31, 38, 0.85) !important;
+  color: var(--text-secondary) !important;
+}
+
+.hero-copy h1 {
+  font-weight: 600 !important;
+  letter-spacing: -0.032em !important;
+  color: var(--text) !important;
+  text-shadow: none !important;
+}
+
+.hero-copy h1 em {
+  background: linear-gradient(110deg, #1c1f24 0%, #565c68 56%, #887d6d 100%) !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  color: transparent !important;
+}
+
+html[data-theme='dark'] .hero-copy h1 em {
+  background: linear-gradient(110deg, #ffffff 0%, #cfd5df 54%, #c7b8a0 100%) !important;
+  -webkit-background-clip: text !important;
+  background-clip: text !important;
+  color: transparent !important;
+}
+
+.hero-copy > p {
+  color: var(--text-secondary) !important;
+}
+
+.feature-grid > div {
+  border-radius: 18px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: rgba(255, 255, 255, 0.78) !important;
+  box-shadow: var(--inner-rim), var(--shadow-soft) !important;
+}
+
+.feature-grid > div:hover {
+  border-color: rgba(255, 255, 255, 1) !important;
+  box-shadow: var(--inner-rim), var(--shadow) !important;
+}
+
+.feature-grid > div:nth-child(1) {
+  background:
+    radial-gradient(ellipse 80% 90% at 92% 88%, rgba(220, 200, 166, 0.52), transparent 64%),
+    linear-gradient(138deg, rgba(255, 254, 250, 0.9) 0%, rgba(245, 238, 224, 0.8) 100%) !important;
+}
+.feature-grid > div:nth-child(2) {
+  background:
+    radial-gradient(ellipse 75% 85% at 88% 86%, rgba(162, 214, 252, 0.46), transparent 62%),
+    radial-gradient(ellipse 68% 78% at 18% 92%, rgba(226, 188, 250, 0.36), transparent 62%),
+    linear-gradient(138deg, rgba(255, 255, 255, 0.92) 0%, rgba(240, 246, 253, 0.82) 100%) !important;
+}
+.feature-grid > div:nth-child(3) {
+  background:
+    radial-gradient(ellipse 78% 88% at 88% 86%, rgba(248, 198, 188, 0.48), transparent 62%),
+    linear-gradient(138deg, rgba(255, 253, 250, 0.92) 0%, rgba(249, 238, 234, 0.82) 100%) !important;
+}
+.feature-grid > div:nth-child(4) {
+  background:
+    radial-gradient(ellipse 78% 88% at 88% 86%, rgba(154, 222, 220, 0.44), transparent 62%),
+    radial-gradient(ellipse 72% 80% at 18% 86%, rgba(182, 206, 250, 0.38), transparent 62%),
+    linear-gradient(138deg, rgba(252, 255, 255, 0.92) 0%, rgba(238, 246, 250, 0.82) 100%) !important;
+}
+
+html[data-theme='dark'] .feature-grid > div:nth-child(1) {
+  background:
+    radial-gradient(ellipse 80% 90% at 92% 88%, rgba(212, 188, 148, 0.2), transparent 64%),
+    linear-gradient(138deg, rgba(36, 35, 34, 0.84) 0%, rgba(24, 26, 32, 0.86) 100%) !important;
+}
+html[data-theme='dark'] .feature-grid > div:nth-child(2) {
+  background:
+    radial-gradient(ellipse 75% 85% at 88% 86%, rgba(118, 178, 240, 0.2), transparent 62%),
+    radial-gradient(ellipse 68% 78% at 18% 92%, rgba(180, 142, 234, 0.16), transparent 62%),
+    linear-gradient(138deg, rgba(30, 34, 44, 0.84) 0%, rgba(22, 24, 32, 0.86) 100%) !important;
+}
+html[data-theme='dark'] .feature-grid > div:nth-child(3) {
+  background:
+    radial-gradient(ellipse 78% 88% at 88% 86%, rgba(224, 154, 148, 0.2), transparent 62%),
+    linear-gradient(138deg, rgba(36, 30, 34, 0.84) 0%, rgba(24, 24, 30, 0.86) 100%) !important;
+}
+html[data-theme='dark'] .feature-grid > div:nth-child(4) {
+  background:
+    radial-gradient(ellipse 78% 88% at 88% 86%, rgba(112, 198, 196, 0.18), transparent 62%),
+    linear-gradient(138deg, rgba(26, 34, 38, 0.84) 0%, rgba(22, 25, 32, 0.86) 100%) !important;
+}
+
+html[data-theme='dark'] .feature-grid > div {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(24, 27, 33, 0.74) !important;
+}
+
+html[data-theme='dark'] .feature-grid > div:hover {
+  border-color: rgba(255, 255, 255, 0.16) !important;
+}
+
+.feature-grid svg {
+  border-radius: 11px !important;
+  background: var(--panel) !important;
+  border: 1px solid var(--line) !important;
+  color: var(--text) !important;
+}
+
+.feature-grid b {
+  font-weight: 600 !important;
+  color: var(--text) !important;
+}
+
+.feature-grid span {
+  color: var(--text-secondary) !important;
+}
+
+.auth-panel {
+  background: linear-gradient(180deg, rgba(244, 245, 248, 0.42), rgba(232, 235, 241, 0.56)) !important;
+  border-left: 1px solid var(--line) !important;
+}
+
+html[data-theme='dark'] .auth-panel {
+  background: linear-gradient(180deg, rgba(14, 16, 20, 0.48), rgba(10, 11, 14, 0.68)) !important;
+  border-left: 1px solid var(--line) !important;
+}
+
+.auth-card::before {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92), transparent) !important;
+}
+
+html[data-theme='dark'] .auth-card::before {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent) !important;
+}
+
+.mini-logo {
+  border-radius: 14px !important;
+  background: var(--ink) !important;
+  border: 1px solid transparent !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.auth-card h2 {
+  font-weight: 600 !important;
+  color: var(--text) !important;
+}
+
+.auth-card-head p,
+.auth-card .field-help,
+.auth-footnote,
+.portfolio-note {
+  color: var(--text-secondary) !important;
+}
+
+.auth-card label {
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+}
+
+.auth-card input,
+.invite-card input {
+  border: 1px solid var(--line-strong) !important;
+  border-radius: 13px !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+}
+
+.auth-card input:focus {
+  border-color: var(--ink) !important;
+  background: var(--panel-2) !important;
+  box-shadow: 0 0 0 3px rgba(50, 52, 56, 0.12) !important;
+}
+
+html[data-theme='dark'] .auth-card input:focus {
+  border-color: var(--ink) !important;
+  box-shadow: 0 0 0 3px rgba(236, 238, 242, 0.14) !important;
+}
+
+.auth-submit {
+  border-radius: 999px !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  font-weight: 600 !important;
+  box-shadow: var(--inner-rim), 0 12px 28px -8px rgba(15, 23, 42, 0.28) !important;
+}
+
+html[data-theme='dark'] .auth-submit {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: inset 0 1px 0 #ffffff, 0 12px 28px -8px rgba(0, 0, 0, 0.56) !important;
+}
+
+.auth-card > .text-button {
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+}
+
+.auth-card > .text-button:hover {
+  color: var(--text) !important;
+}
+
+.divider {
+  background: var(--line) !important;
+}
+
+.divider span {
+  background: var(--panel-2) !important;
+  color: var(--muted) !important;
+  border: 1px solid var(--line);
+}
+
+.local-entry {
+  border-radius: 16px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.local-entry:hover {
+  border-color: var(--line-strong) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+html[data-theme='dark'] .local-entry {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  background: var(--panel-2) !important;
+}
+
+html[data-theme='dark'] .local-entry:hover {
+  border-color: rgba(255, 255, 255, 0.18) !important;
+}
+
+.local-entry > svg:first-child {
+  color: var(--text) !important;
+}
+
+.local-entry small {
+  color: var(--muted) !important;
+}
+
+/* ==========================================================================
+ * 3. Map Workbench Shell — Seamless Floating Ceramic Glass Chrome
+ * ========================================================================== */
+.app-shell {
+  background: var(--bg-backdrop) !important;
+}
+
+.topbar {
+  height: 58px !important;
+  flex: 0 0 58px !important;
+  margin: 10px 10px 0 !important;
+  padding: 0 14px !important;
+  border-radius: 20px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--glass-strong) !important;
+  backdrop-filter: blur(26px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(160%) !important;
+  box-shadow: var(--inner-rim), var(--shadow-soft) !important;
+}
+
+html[data-theme='dark'] .topbar {
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  background: rgba(20, 22, 27, 0.88) !important;
+}
+
+.topbar-brand b {
+  font-weight: 600 !important;
+  letter-spacing: -0.015em !important;
+}
+
+.workspace-switch {
+  border-radius: 14px !important;
+  padding: 5px 10px !important;
+  transition: background 0.16s ease;
+}
+
+.workspace-switch:hover {
+  background: var(--panel-3) !important;
+}
+
+.workspace-icon {
+  border-radius: 10px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.workspace-icon svg {
+  color: var(--text) !important;
+}
+
+.connection {
+  border: 1px solid var(--line) !important;
+  background: var(--panel-2) !important;
+  color: var(--green) !important;
+  box-shadow: var(--shadow-tile) !important;
+  padding: 5px 11px !important;
+}
+
+.top-actions {
+  gap: 5px !important;
+  border-left: 1px solid var(--line) !important;
+  padding-left: 10px !important;
+}
+
+.top-actions button {
+  height: 40px !important;
+  min-width: 52px !important;
+  border-radius: 13px !important;
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+.top-actions button:hover {
+  background: var(--panel-3) !important;
+  color: var(--text) !important;
+}
+
+html[data-theme='dark'] .top-actions button {
+  color: rgba(241, 243, 246, 0.72) !important;
+}
+
+html[data-theme='dark'] .top-actions button:hover {
+  color: #ffffff !important;
+}
+
+.top-actions button.active {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: 0 6px 16px -4px rgba(15, 23, 42, 0.25) !important;
+}
+
+.top-actions button.active svg {
+  color: var(--ink-text) !important;
+}
+
+.user-menu {
+  border-left: 1px solid var(--line) !important;
+  border-radius: 999px !important;
+  padding: 4px 10px 4px 5px !important;
+  transition: background 0.16s ease;
+}
+
+.user-menu:hover {
+  background: var(--panel-3) !important;
+}
+
+.user-menu > span {
+  border-radius: 999px !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  font-weight: 600 !important;
+}
+
+.workspace-main {
+  padding: 10px !important;
+  background: transparent !important;
+}
+
+.map-canvas {
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.82) !important;
+  box-shadow: var(--shadow) !important;
+}
+
+html[data-theme='dark'] .map-canvas {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Floating Map Panels (TOC, Legend, Identify, Drawers) */
+.floating-toc,
+.identify-card,
+.right-panel,
+.floating-window {
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--glass) !important;
+  backdrop-filter: blur(26px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(26px) saturate(165%) !important;
+  box-shadow: var(--inner-rim), var(--shadow) !important;
+}
+
+html[data-theme='dark'] .floating-toc,
+html[data-theme='dark'] .identify-card,
+html[data-theme='dark'] .right-panel,
+html[data-theme='dark'] .floating-window {
+  border-color: rgba(255, 255, 255, 0.095) !important;
+  background: rgba(20, 22, 27, 0.84) !important;
+}
+
+.floating-toc header,
+.panel-header,
+.identify-card header {
+  border-bottom: 1px solid var(--line) !important;
+}
+
+.floating-toc header svg,
+.panel-header > div > span,
+.panel-hint svg {
+  color: var(--text) !important;
+}
+
+.panel-header > div > span {
+  border: 1px solid var(--line) !important;
+  background: var(--panel-2) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.map-readout {
+  left: 74px !important;
+  bottom: 18px !important;
+  transform: none !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.86) !important;
+  background: var(--glass-strong) !important;
+  backdrop-filter: blur(20px) saturate(150%) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.map-readout code {
+  color: var(--text) !important;
+}
+
+html[data-theme='dark'] .map-readout {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  background: rgba(20, 22, 27, 0.84) !important;
+}
+
+/* ==========================================================================
+ * 4. Literature Studio — True 1:1 ZIXO Porcelain / Obsidian Bento Architecture
+ * ========================================================================== */
+.lit-studio {
+  padding: 14px !important;
+  background: var(--bg-backdrop) !important;
+}
+
+.lit-master-shell {
+  border-radius: 28px !important;
+  background: var(--shell-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 24px 72px -12px rgba(15, 23, 42, 0.11),
+    0 4px 16px rgba(15, 23, 42, 0.04) !important;
+}
+
+html[data-theme='dark'] .lit-master-shell {
+  border-color: rgba(255, 255, 255, 0.095) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 32px 84px rgba(0, 0, 0, 0.68) !important;
+}
+
+/* Left Sidebar — Soft Recessed Silver-Porcelain Well (Contrasts cleanly with white tiles) */
+.lit-sidebar {
+  width: 268px !important;
+  flex: 0 0 268px !important;
+  padding: 20px 16px 16px !important;
+  gap: 14px !important;
+  background: linear-gradient(180deg, #f1f2f5 0%, #e7e9ee 100%) !important;
+  border-right: 1px solid rgba(18, 22, 30, 0.065) !important;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.65) !important;
+}
+
+html[data-theme='dark'] .lit-sidebar {
+  background: linear-gradient(180deg, #16181f 0%, #111319 100%) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.065) !important;
+  box-shadow: none !important;
+}
+
+/* Right Main Stage — Sculpted ZIXO Studio Mist + Subtle Overhead Iridescent Atmospheric Glow */
+.lit-studio-main {
+  min-width: 0 !important;
+  background:
+    radial-gradient(ellipse 64% 34% at 48% 0%, rgba(255, 255, 255, 0.94), transparent 70%),
+    radial-gradient(ellipse 42% 32% at 50% 18%, rgba(238, 224, 196, 0.44), transparent 68%),
+    radial-gradient(ellipse 36% 30% at 18% 26%, rgba(178, 218, 248, 0.34), transparent 68%),
+    radial-gradient(ellipse 36% 30% at 84% 24%, rgba(232, 198, 242, 0.34), transparent 68%),
+    linear-gradient(170deg, #e7e9ef 0%, #dfe2e9 48%, #d6dae2 100%) !important;
+}
+
+html[data-theme='dark'] .lit-studio-main {
+  background:
+    radial-gradient(ellipse 62% 34% at 48% 0%, rgba(255, 255, 255, 0.055), transparent 68%),
+    radial-gradient(ellipse 42% 32% at 50% 18%, rgba(214, 194, 158, 0.085), transparent 68%),
+    radial-gradient(ellipse 36% 30% at 18% 26%, rgba(120, 174, 232, 0.08), transparent 68%),
+    radial-gradient(ellipse 36% 30% at 84% 24%, rgba(184, 146, 228, 0.075), transparent 68%),
+    linear-gradient(170deg, #151820 0%, #101218 52%, #0c0e13 100%) !important;
+}
+
+.lit-studio-emblem {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 11px !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  border: 0 !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.lit-studio-brand b {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.02em !important;
+}
+
+/* Search Pill */
+.search-box,
+.lit-sidebar-search,
+.lit-lib-search {
+  height: 38px !important;
+  border-radius: 999px !important;
+  background: var(--panel-2) !important;
+  border: 1px solid var(--line) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .search-box,
+html[data-theme='dark'] .lit-sidebar-search,
+html[data-theme='dark'] .lit-lib-search {
+  background: var(--panel-2) !important;
+  border-color: rgba(255, 255, 255, 0.085) !important;
+}
+
+/* 2x2 ZIXO Square Tactile Tiles */
+.lit-tile-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+}
+
+.lit-nav-tile {
+  min-height: 92px !important;
+  padding: 13px 12px 12px !important;
+  border-radius: 18px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-tile) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  justify-content: space-between !important;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+html[data-theme='dark'] .lit-nav-tile {
+  border-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+.lit-nav-tile:hover:not(.active):not(:disabled) {
+  transform: translateY(-2px) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.lit-nav-tile .lit-tile-icon {
+  width: 30px !important;
+  height: 30px !important;
+  border-radius: 10px !important;
+  background: var(--panel) !important;
+  color: var(--text-secondary) !important;
+  border: 0 !important;
+}
+
+.lit-nav-tile .lit-tile-top em {
+  background: var(--panel) !important;
+  color: var(--muted) !important;
+  border: 0 !important;
+  font-weight: 600 !important;
+  font-size: 10px !important;
+}
+
+.lit-nav-tile b {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--text) !important;
+}
+
+.lit-nav-tile small {
+  font-size: 10px !important;
+  color: var(--muted) !important;
+}
+
+/* Single Charcoal Anchor (Light) / Single Warm Platinum Anchor (Dark) */
+.lit-nav-tile.active {
+  background: linear-gradient(155deg, #3c3e43 0%, #2b2d31 100%) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 14px 28px -8px rgba(24, 26, 32, 0.38) !important;
+}
+
+.lit-nav-tile.active b {
+  color: #ffffff !important;
+}
+
+.lit-nav-tile.active small {
+  color: rgba(255, 255, 255, 0.68) !important;
+}
+
+.lit-nav-tile.active .lit-tile-icon {
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+}
+
+.lit-nav-tile.active .lit-tile-top em {
+  background: rgba(255, 255, 255, 0.14) !important;
+  color: rgba(255, 255, 255, 0.9) !important;
+}
+
+html[data-theme='dark'] .lit-nav-tile.active {
+  background: linear-gradient(155deg, #f5f6f9 0%, #dfe3ea 100%) !important;
+  border-color: rgba(255, 255, 255, 0.9) !important;
+  color: #14161a !important;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 14px 30px -6px rgba(0, 0, 0, 0.58) !important;
+}
+
+html[data-theme='dark'] .lit-nav-tile.active b {
+  color: #14161a !important;
+}
+
+html[data-theme='dark'] .lit-nav-tile.active small {
+  color: rgba(20, 22, 26, 0.66) !important;
+}
+
+html[data-theme='dark'] .lit-nav-tile.active .lit-tile-icon {
+  background: rgba(20, 22, 26, 0.08) !important;
+  color: #14161a !important;
+}
+
+html[data-theme='dark'] .lit-nav-tile.active .lit-tile-top em {
+  background: rgba(20, 22, 26, 0.1) !important;
+  color: #14161a !important;
+}
+
+/* Sidebar History Items — Airy ZIXO Linear List */
+.lit-history-item {
+  border-radius: 13px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  transition: background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.lit-history-item:hover {
+  background: rgba(255, 255, 255, 0.55) !important;
+}
+
+html[data-theme='dark'] .lit-history-item:hover {
+  background: rgba(255, 255, 255, 0.045) !important;
+}
+
+.lit-history-item.active {
+  background: var(--panel-2) !important;
+  border-color: var(--line) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+/* Studio Main Top Bar & Controls */
+.lit-main-topbar {
+  padding: 14px 22px 13px !important;
+  gap: 12px !important;
+  border-bottom: 1px solid var(--line) !important;
+  background: transparent !important;
+}
+
+.lit-main-topbar-left {
+  gap: 10px !important;
+}
+
+.lit-main-topbar-left h1 {
+  font-size: 19px !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.025em !important;
+  color: var(--text) !important;
+}
+
+.lit-main-date {
+  font-size: 11.5px !important;
+  color: var(--muted) !important;
+}
+
+.lit-top-pill-group {
+  border-radius: 999px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--panel-3) !important;
+  padding: 3px !important;
+}
+
+.lit-top-pill-group button {
+  border-radius: 999px !important;
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+}
+
+.lit-top-pill-group button.active {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.lit-top-pill-btn,
+.lit-back-map-btn,
+.lit-theme-pill,
+.lit-ws-pill {
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-tile) !important;
+  font-weight: 500 !important;
+}
+
+html[data-theme='dark'] .lit-top-pill-btn,
+html[data-theme='dark'] .lit-back-map-btn,
+html[data-theme='dark'] .lit-theme-pill,
+html[data-theme='dark'] .lit-ws-pill {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+  background: var(--panel-2) !important;
+}
+
+.lit-top-pill-btn:hover,
+.lit-back-map-btn:hover,
+.lit-theme-pill:hover {
+  border-color: var(--line-strong) !important;
+}
+
+.lit-sidebar-foot {
+  border-top: 1px solid var(--line) !important;
+  padding: 12px 10px !important;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  background:
+    radial-gradient(ellipse 70% 90% at 88% 50%, rgba(248, 198, 176, 0.42), transparent 68%),
+    radial-gradient(ellipse 60% 80% at 16% 50%, rgba(242, 228, 200, 0.38), transparent 68%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.82) 0%, rgba(246, 242, 238, 0.72) 100%);
+  box-shadow: var(--inner-rim), var(--shadow-soft);
+}
+
+html[data-theme='dark'] .lit-sidebar-foot {
+  border-color: rgba(255, 255, 255, 0.09);
+  background:
+    radial-gradient(ellipse 70% 90% at 88% 50%, rgba(214, 152, 132, 0.16), transparent 68%),
+    radial-gradient(ellipse 60% 80% at 16% 50%, rgba(214, 196, 162, 0.14), transparent 68%),
+    linear-gradient(135deg, rgba(32, 34, 42, 0.86) 0%, rgba(22, 24, 30, 0.88) 100%);
+}
+
+.lit-stage-topbar {
+  background: transparent !important;
+  border-bottom: 1px solid var(--line) !important;
+  padding: 12px 26px !important;
+}
+
+.lit-stage-heading h2 {
+  font-size: 20px !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.025em !important;
+}
+
+.lit-stage-pill,
+.lit-back-btn,
+.lit-theme-btn {
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .lit-stage-pill,
+html[data-theme='dark'] .lit-back-btn,
+html[data-theme='dark'] .lit-theme-btn {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Welcome Stage — Pure Ceramic Editorial Restraint */
+.lit-welcome-badge {
+  border-radius: 18px !important;
+  background: var(--panel-2) !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .lit-welcome-badge {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+}
+
+.lit-welcome-inner h2 {
+  font-weight: 500 !important;
+  letter-spacing: -0.03em !important;
+}
+
+.lit-welcome-subtitle b {
+  color: var(--text) !important;
+  font-weight: 600 !important;
+}
+
+.lit-welcome-chip {
+  border-radius: 16px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  font-weight: 500 !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .lit-welcome-chip {
+  border-color: rgba(255, 255, 255, 0.075) !important;
+  background: var(--panel-2) !important;
+}
+
+.lit-welcome-chip svg {
+  color: var(--muted) !important;
+}
+
+.lit-welcome-chip:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 1) !important;
+  box-shadow: var(--shadow) !important;
+}
+
+.lit-welcome-chip:nth-child(1) {
+  background:
+    radial-gradient(ellipse 76% 90% at 90% 90%, rgba(220, 200, 166, 0.52), transparent 64%),
+    linear-gradient(136deg, #fffdf8 0%, #f4ecdc 100%) !important;
+}
+.lit-welcome-chip:nth-child(2) {
+  background:
+    radial-gradient(ellipse 72% 86% at 88% 88%, rgba(154, 212, 252, 0.46), transparent 64%),
+    radial-gradient(ellipse 68% 80% at 14% 92%, rgba(224, 186, 250, 0.36), transparent 62%),
+    linear-gradient(136deg, #ffffff 0%, #edf4fc 100%) !important;
+}
+.lit-welcome-chip:nth-child(3) {
+  background:
+    radial-gradient(ellipse 76% 88% at 88% 88%, rgba(248, 196, 188, 0.46), transparent 64%),
+    linear-gradient(136deg, #fffdfa 0%, #f8ece8 100%) !important;
+}
+.lit-welcome-chip:nth-child(4) {
+  background:
+    radial-gradient(ellipse 76% 88% at 88% 88%, rgba(152, 222, 220, 0.44), transparent 64%),
+    linear-gradient(136deg, #fdffff 0%, #eaf5f7 100%) !important;
+}
+
+html[data-theme='dark'] .lit-welcome-chip:nth-child(1) {
+  background:
+    radial-gradient(ellipse 76% 90% at 90% 90%, rgba(212, 188, 148, 0.22), transparent 64%),
+    linear-gradient(136deg, #2a2826 0%, #1d1e24 100%) !important;
+}
+html[data-theme='dark'] .lit-welcome-chip:nth-child(2) {
+  background:
+    radial-gradient(ellipse 72% 86% at 88% 88%, rgba(116, 178, 240, 0.22), transparent 64%),
+    radial-gradient(ellipse 68% 80% at 14% 92%, rgba(182, 144, 236, 0.18), transparent 62%),
+    linear-gradient(136deg, #232734 0%, #1a1d26 100%) !important;
+}
+html[data-theme='dark'] .lit-welcome-chip:nth-child(3) {
+  background:
+    radial-gradient(ellipse 76% 88% at 88% 88%, rgba(224, 152, 146, 0.22), transparent 64%),
+    linear-gradient(136deg, #292327 0%, #1c1b22 100%) !important;
+}
+html[data-theme='dark'] .lit-welcome-chip:nth-child(4) {
+  background:
+    radial-gradient(ellipse 76% 88% at 88% 88%, rgba(112, 198, 196, 0.2), transparent 64%),
+    linear-gradient(136deg, #1f282d 0%, #171c24 100%) !important;
+}
+
+/* ==========================================================================
+ * 5. Literature Library — ZIXO Unified Frosted KPI Bar + Ceramic List Cards
+ * ========================================================================== */
+.lit-library-stage {
+  padding: 22px 28px 30px !important;
+  gap: 18px !important;
+}
+
+/* Single Unified Translucent 4-Column KPI Glass Bar (ZIXO Balance Strip over Misty Canvas) */
+.lit-kpi-strip {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 0 !important;
+  padding: 6px 0 !important;
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  background:
+    radial-gradient(ellipse 35% 110% at 50% 0%, rgba(244, 230, 202, 0.42), transparent 72%),
+    radial-gradient(ellipse 32% 110% at 18% 0%, rgba(190, 224, 252, 0.34), transparent 72%),
+    radial-gradient(ellipse 32% 110% at 84% 0%, rgba(238, 206, 246, 0.32), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(242, 244, 249, 0.48) 100%) !important;
+  backdrop-filter: blur(28px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(165%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 14px 36px -10px rgba(15, 23, 42, 0.09) !important;
+  overflow: hidden;
+}
+
+html[data-theme='dark'] .lit-kpi-strip {
+  border-color: rgba(255, 255, 255, 0.11) !important;
+  background:
+    radial-gradient(ellipse 35% 110% at 50% 0%, rgba(214, 196, 162, 0.14), transparent 72%),
+    radial-gradient(ellipse 32% 110% at 18% 0%, rgba(132, 182, 238, 0.12), transparent 72%),
+    radial-gradient(ellipse 32% 110% at 84% 0%, rgba(190, 152, 232, 0.12), transparent 72%),
+    linear-gradient(180deg, rgba(32, 35, 44, 0.72) 0%, rgba(20, 22, 29, 0.68) 100%) !important;
+}
+
+.lit-kpi-strip article {
+  position: relative;
+  padding: 14px 16px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-end !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+}
+
+.lit-kpi-strip article + article::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 18%;
+  bottom: 18%;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.lit-kpi-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lit-kpi-strip span {
+  font-size: 11.5px !important;
+  font-weight: 500 !important;
+  color: var(--muted) !important;
+  white-space: nowrap;
+}
+
+.lit-kpi-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.lit-kpi-strip b {
+  font-size: 25px !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.03em !important;
+  color: var(--text) !important;
+  line-height: 1.1;
+}
+
+.lit-kpi-unit {
+  font-style: normal;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+  color: var(--muted) !important;
+}
+
+.lit-kpi-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--green);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lit-kpi-trend.neutral {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.lit-kpi-spark {
+  width: 56px;
+  height: 28px;
+  flex: 0 0 56px;
+  opacity: 0.68;
+  color: var(--text-secondary);
+}
+
+/* Soft Frosted Glass Upload Dropzone over Sculpted Mist */
+.lit-upload-hero {
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.84) !important;
+  background:
+    radial-gradient(ellipse 46% 120% at 12% 0%, rgba(255, 255, 255, 0.76), transparent 66%),
+    radial-gradient(ellipse 40% 120% at 92% 100%, rgba(232, 218, 194, 0.34), transparent 68%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.54) 0%, rgba(240, 243, 248, 0.44) 100%) !important;
+  backdrop-filter: blur(22px) saturate(150%) !important;
+  box-shadow: var(--inner-rim), var(--shadow-soft) !important;
+  padding: 16px 22px !important;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease !important;
+}
+
+html[data-theme='dark'] .lit-upload-hero {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  background:
+    radial-gradient(ellipse 46% 120% at 12% 0%, rgba(255, 255, 255, 0.06), transparent 66%),
+    radial-gradient(ellipse 40% 120% at 92% 100%, rgba(208, 188, 154, 0.1), transparent 68%),
+    linear-gradient(180deg, rgba(30, 33, 42, 0.66) 0%, rgba(20, 22, 28, 0.62) 100%) !important;
+}
+
+.lit-upload-hero:hover,
+.lit-upload-hero.dragging {
+  border-color: var(--ink) !important;
+  background: var(--panel-2) !important;
+  transform: translateY(-1px);
+}
+
+.lit-upload-hero .upload-icon {
+  border-radius: 14px !important;
+  background: var(--panel) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--line) !important;
+}
+
+/* Library Group Pills — Pure Porcelain Pills + Charcoal Active Pill */
+.project-chip {
+  height: 32px !important;
+  padding: 0 13px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--panel-2) !important;
+  color: var(--text-secondary) !important;
+  font-weight: 500 !important;
+  box-shadow: var(--shadow-tile) !important;
+  transition: all 0.16s ease !important;
+}
+
+html[data-theme='dark'] .project-chip {
+  border-color: rgba(255, 255, 255, 0.07) !important;
+}
+
+.project-chip.active {
+  background: var(--ink) !important;
+  border-color: transparent !important;
+  color: var(--ink-text) !important;
+  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.32) !important;
+}
+
+.project-chip.active .project-count {
+  background: rgba(255, 255, 255, 0.16) !important;
+  color: var(--ink-text) !important;
+}
+
+html[data-theme='dark'] .project-chip.active .project-count {
+  background: rgba(20, 22, 26, 0.12) !important;
+}
+
+.lit-group-add-btn {
+  height: 32px !important;
+  padding: 0 13px !important;
+  border-radius: 999px !important;
+  border: 1px dashed var(--line-strong) !important;
+  background: transparent !important;
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+}
+
+.lit-group-add-btn:hover {
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  border-style: solid !important;
+  border-color: var(--ink) !important;
+}
+
+/* ==========================================================================
+ * Document Cards — 5 Distinct ZIXO Iridescent Optical Material Finishes
+ * Each card carries its own luminous silk / rainbow-opal / platinum / pearl
+ * / aurora sheen and sleek horizontal glass action dock!
+ * ========================================================================== */
+.lit-doc-grid {
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)) !important;
+  gap: 14px !important;
+}
+
+.lit-grid-doc-card {
+  position: relative !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-between !important;
+  gap: 14px !important;
+  min-height: 148px !important;
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  padding: 17px 18px 14px !important;
+  backdrop-filter: blur(20px) saturate(155%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(155%) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.98),
+    0 10px 28px -8px rgba(15, 23, 42, 0.11),
+    0 2px 6px rgba(15, 23, 42, 0.04) !important;
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease, border-color 0.24s ease !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card {
+  border-color: rgba(255, 255, 255, 0.13) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.14),
+    0 14px 34px -8px rgba(0, 0, 0, 0.56) !important;
+}
+
+.lit-grid-doc-card:hover {
+  transform: translateY(-3px) !important;
+  border-color: rgba(255, 255, 255, 1) !important;
+  box-shadow:
+    inset 0 1px 1px #ffffff,
+    0 18px 42px -10px rgba(15, 23, 42, 0.16) !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card:hover {
+  border-color: rgba(255, 255, 255, 0.24) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.24),
+    0 22px 46px -8px rgba(0, 0, 0, 0.72) !important;
+}
+
+/* Flowing Diagonal Specular Silk Light-Sweep inside every card */
+.lit-card-iridescence {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    118deg,
+    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.12) 28%,
+    transparent 48%,
+    rgba(255, 255, 255, 0.28) 72%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+  transition: opacity 0.26s ease, transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lit-grid-doc-card:hover .lit-card-iridescence {
+  transform: translateX(4%) scale(1.03);
+}
+
+html[data-theme='dark'] .lit-card-iridescence {
+  background: linear-gradient(
+    118deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(255, 255, 255, 0.02) 30%,
+    transparent 52%,
+    rgba(255, 255, 255, 0.07) 78%,
+    transparent 100%
+  );
+}
+
+/* Finish 1 — Champagne Satin Silk (香槟流光丝缎, ZIXO Hero Card) */
+.lit-grid-doc-card.lit-card-finish-1 {
+  background:
+    radial-gradient(ellipse 78% 82% at 12% 10%, rgba(255, 255, 255, 0.94) 0%, transparent 56%),
+    radial-gradient(ellipse 84% 78% at 90% 88%, rgba(214, 195, 160, 0.72) 0%, transparent 62%),
+    radial-gradient(ellipse 62% 70% at 54% 48%, rgba(242, 230, 206, 0.68) 0%, transparent 70%),
+    linear-gradient(136deg, #fffdf8 0%, #f5eedf 42%, #e6d9c1 78%, #f8f3e8 100%) !important;
+}
+
+/* Finish 2 — Rainbow Opal Prism (蛋白石虹彩棱镜: 冰蓝 + 蜜桃 + 淡紫丁香) */
+.lit-grid-doc-card.lit-card-finish-2 {
+  background:
+    radial-gradient(ellipse 72% 76% at 14% 88%, rgba(146, 212, 255, 0.54) 0%, transparent 60%),
+    radial-gradient(ellipse 68% 72% at 56% 94%, rgba(255, 198, 174, 0.48) 0%, transparent 58%),
+    radial-gradient(ellipse 72% 74% at 92% 78%, rgba(216, 178, 252, 0.48) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 62% at 44% 8%, rgba(255, 255, 255, 0.96) 0%, transparent 64%),
+    linear-gradient(142deg, #ffffff 0%, #eef5fd 46%, #f5eefb 100%) !important;
+}
+
+/* Finish 3 — Brushed Platinum Frost (冷调铂银霜雾) */
+.lit-grid-doc-card.lit-card-finish-3 {
+  background:
+    radial-gradient(ellipse 80% 76% at 14% 12%, rgba(255, 255, 255, 0.96) 0%, transparent 58%),
+    radial-gradient(ellipse 82% 76% at 88% 88%, rgba(176, 190, 212, 0.56) 0%, transparent 62%),
+    radial-gradient(ellipse 58% 66% at 76% 18%, rgba(202, 224, 246, 0.44) 0%, transparent 64%),
+    linear-gradient(138deg, #fafcfe 0%, #e9eef5 48%, #d9e1ec 82%, #f1f4f9 100%) !important;
+}
+
+/* Finish 4 — Rose-Peach Mother-of-Pearl (玫瑰珍珠流光) */
+.lit-grid-doc-card.lit-card-finish-4 {
+  background:
+    radial-gradient(ellipse 76% 78% at 86% 84%, rgba(250, 192, 186, 0.56) 0%, transparent 62%),
+    radial-gradient(ellipse 72% 74% at 22% 88%, rgba(244, 222, 186, 0.52) 0%, transparent 62%),
+    radial-gradient(ellipse 68% 64% at 88% 12%, rgba(196, 218, 252, 0.42) 0%, transparent 60%),
+    radial-gradient(ellipse 72% 60% at 24% 10%, rgba(255, 255, 255, 0.95) 0%, transparent 62%),
+    linear-gradient(140deg, #fffdfa 0%, #faf0ec 48%, #f3e4e2 100%) !important;
+}
+
+/* Finish 5 — Glacier Aurora Opal (极光冰川欧泊) */
+.lit-grid-doc-card.lit-card-finish-5 {
+  background:
+    radial-gradient(ellipse 76% 74% at 16% 86%, rgba(146, 224, 220, 0.48) 0%, transparent 62%),
+    radial-gradient(ellipse 72% 74% at 86% 82%, rgba(168, 200, 252, 0.52) 0%, transparent 62%),
+    radial-gradient(ellipse 64% 66% at 54% 92%, rgba(232, 206, 248, 0.36) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 62% at 36% 10%, rgba(255, 255, 255, 0.96) 0%, transparent 64%),
+    linear-gradient(140deg, #fdffff 0%, #ebf6f7 48%, #e9f0fb 100%) !important;
+}
+
+/* DARK MODE 5 DISTINCT IRIDESCENT OBSIDIAN-TITANIUM FINISHES */
+html[data-theme='dark'] .lit-grid-doc-card.lit-card-finish-1 {
+  background:
+    radial-gradient(ellipse 76% 80% at 12% 10%, rgba(255, 255, 255, 0.11) 0%, transparent 56%),
+    radial-gradient(ellipse 84% 78% at 90% 88%, rgba(210, 186, 146, 0.26) 0%, transparent 62%),
+    linear-gradient(138deg, #2a2926 0%, #1d1e24 50%, #26231e 100%) !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card.lit-card-finish-2 {
+  background:
+    radial-gradient(ellipse 72% 76% at 14% 88%, rgba(114, 178, 242, 0.24) 0%, transparent 60%),
+    radial-gradient(ellipse 68% 72% at 56% 94%, rgba(226, 156, 146, 0.2) 0%, transparent 58%),
+    radial-gradient(ellipse 72% 74% at 92% 78%, rgba(182, 142, 236, 0.24) 0%, transparent 60%),
+    linear-gradient(142deg, #252834 0%, #1a1d26 52%, #211d2c 100%) !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card.lit-card-finish-3 {
+  background:
+    radial-gradient(ellipse 78% 76% at 14% 12%, rgba(236, 242, 252, 0.13) 0%, transparent 58%),
+    radial-gradient(ellipse 82% 76% at 88% 88%, rgba(152, 172, 206, 0.22) 0%, transparent 62%),
+    linear-gradient(138deg, #272b34 0%, #1b1e26 52%, #222732 100%) !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card.lit-card-finish-4 {
+  background:
+    radial-gradient(ellipse 76% 78% at 86% 84%, rgba(224, 152, 148, 0.24) 0%, transparent 62%),
+    radial-gradient(ellipse 72% 74% at 22% 88%, rgba(214, 184, 146, 0.2) 0%, transparent 62%),
+    linear-gradient(140deg, #292428 0%, #1c1b22 52%, #282024 100%) !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card.lit-card-finish-5 {
+  background:
+    radial-gradient(ellipse 76% 74% at 16% 86%, rgba(112, 198, 196, 0.22) 0%, transparent 62%),
+    radial-gradient(ellipse 72% 74% at 86% 82%, rgba(132, 168, 232, 0.22) 0%, transparent 62%),
+    linear-gradient(140deg, #1f282d 0%, #171c24 52%, #1b222e 100%) !important;
+}
+
+.lit-card-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lit-card-bottom {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(18, 22, 30, 0.06);
+}
+
+html[data-theme='dark'] .lit-card-bottom {
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
+.lit-grid-doc-card .doc-icon {
+  width: 38px !important;
+  height: 38px !important;
+  flex: 0 0 38px !important;
+  border-radius: 13px !important;
+  background: rgba(255, 255, 255, 0.72) !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  color: var(--text) !important;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06) !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card .doc-icon {
+  background: rgba(255, 255, 255, 0.09) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+.lit-grid-doc-card .doc-title b {
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.42 !important;
+  letter-spacing: -0.015em;
+  color: var(--text) !important;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal !important;
+}
+
+.lit-grid-doc-card .doc-meta-line {
+  margin-top: 4px !important;
+  color: var(--text-secondary) !important;
+}
+
+.lit-grid-doc-card .doc-badges {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0 !important;
+}
+
+.lit-grid-doc-card .author-badge,
+.lit-grid-doc-card .project-pill,
+.lit-grid-doc-card .tag-pill {
+  background: rgba(255, 255, 255, 0.66) !important;
+  border: 1px solid rgba(255, 255, 255, 0.86) !important;
+  backdrop-filter: blur(8px);
+}
+
+html[data-theme='dark'] .lit-grid-doc-card .author-badge,
+html[data-theme='dark'] .lit-grid-doc-card .project-pill,
+html[data-theme='dark'] .lit-grid-doc-card .tag-pill {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+.lit-grid-doc-card .doc-actions {
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 5px !important;
+  flex: 0 0 auto !important;
+}
+
+.lit-grid-doc-card .doc-actions button {
+  width: 28px !important;
+  height: 28px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: rgba(255, 255, 255, 0.72) !important;
+  color: var(--text-secondary) !important;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05) !important;
+  transition: all 0.16s ease !important;
+}
+
+html[data-theme='dark'] .lit-grid-doc-card .doc-actions button {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: var(--text-secondary) !important;
+}
+
+.lit-grid-doc-card .doc-actions button:hover {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  border-color: transparent !important;
+  transform: translateY(-1px);
+}
+
+.ocr-retry-btn {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  border: 0 !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.doc-ocr-progress-head {
+  color: var(--text-secondary) !important;
+}
+
+.doc-ocr-bar-track {
+  background: var(--panel-3) !important;
+}
+
+.doc-ocr-bar-fill {
+  background: var(--ink) !important;
+}
+
+/* ==========================================================================
+ * 6. RAG Q&A Composer, Split Stage & Messages — Airy Ceramic Chat Stage
+ * ========================================================================== */
+.lit-chat-composer-dock-full {
+  border-top: 1px solid var(--line) !important;
+  background: rgba(244, 245, 248, 0.72) !important;
+  backdrop-filter: blur(18px) !important;
+}
+
+html[data-theme='dark'] .lit-chat-composer-dock-full {
+  background: rgba(16, 18, 22, 0.78) !important;
+}
+
+.lit-composer-card,
+.lit-composer-box {
+  border-radius: 20px !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--inner-rim), var(--shadow-soft) !important;
+}
+
+html[data-theme='dark'] .lit-composer-card,
+html[data-theme='dark'] .lit-composer-box {
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  background: var(--panel-2) !important;
+}
+
+.lit-mode-toggle {
+  border: 1px solid var(--line) !important;
+  background: var(--panel-3) !important;
+}
+
+.lit-mode-toggle button.active {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+}
+
+.lit-mini-pill {
+  background: var(--panel) !important;
+  border: 1px solid var(--line) !important;
+  color: var(--text-secondary) !important;
+}
+
+.lit-mini-pill:hover {
+  border-color: var(--line-strong) !important;
+  color: var(--text) !important;
+}
+
+.lit-split-handle {
+  background: linear-gradient(180deg, transparent 0%, var(--line) 50%, transparent 100%) !important;
+  border-top: 1px solid var(--line) !important;
+  border-bottom: 1px solid var(--line) !important;
+}
+
+.lit-split-pill {
+  background: var(--panel-2) !important;
+  border: 1px solid var(--line-strong) !important;
+  color: var(--muted) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.lit-split-handle:hover .lit-split-pill {
+  border-color: var(--ink) !important;
+  color: var(--text) !important;
+}
+
+/* Evidence Dock Well — Pure Neutral Alabaster / Obsidian Mist (no yellow/cyan cast) */
+.lit-bottom-evidence-zone {
+  background:
+    radial-gradient(ellipse 68% 120px at 50% 0%, rgba(255, 255, 255, 0.72), transparent 72%),
+    linear-gradient(180deg, #eff1f5 0%, #e9ecf1 100%) !important;
+}
+
+html[data-theme='dark'] .lit-bottom-evidence-zone {
+  background:
+    radial-gradient(ellipse 64% 120px at 50% 0%, rgba(255, 255, 255, 0.045), transparent 72%),
+    linear-gradient(180deg, #111318 0%, #0d0f13 100%) !important;
+}
+
+.rag-question-echo {
+  border-radius: 18px 18px 4px 18px !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  border: 0 !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.rag-answer-card,
+.lit-chat-full-stream .rag-answer-card {
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .rag-answer-card,
+html[data-theme='dark'] .lit-chat-full-stream .rag-answer-card {
+  border-color: rgba(255, 255, 255, 0.075) !important;
+  background: var(--panel-2) !important;
+}
+
+.lit-chat-full-stream .rag-answer-card.is-dock-active {
+  border-color: var(--line-strong) !important;
+  box-shadow: var(--inner-rim), var(--shadow-soft) !important;
+}
+
+.rag-dock-sync-btn.active {
+  border-color: transparent !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+}
+
+.inline-cite {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px !important;
+  margin: 0 2px;
+  border-radius: 999px !important;
+  border: 1px solid var(--line-strong) !important;
+  background: var(--panel) !important;
+  color: var(--text) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  transition: all 0.15s ease;
+}
+
+.inline-cite:hover,
+.inline-cite[aria-pressed='true'] {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  border-color: transparent !important;
+}
+
+/* Citation Deck Dots & Multi-Passage Pills — Monochrome Ceramic */
+.cite-deck-dots button {
+  background: var(--line-strong) !important;
+}
+
+.cite-deck-dots button.active {
+  width: 22px !important;
+  background: var(--ink) !important;
+}
+
+.cite-hit-count-pill {
+  color: var(--text-secondary) !important;
+  background: var(--panel) !important;
+  border: 1px solid var(--line-strong) !important;
+}
+
+.cite-doc-hits-bar {
+  background: var(--panel) !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 16px !important;
+}
+
+.cite-doc-hits-label {
+  color: var(--muted) !important;
+}
+
+.cite-doc-hit-pill {
+  background: var(--panel-2) !important;
+  border: 1px solid var(--line) !important;
+  color: var(--text-secondary) !important;
+}
+
+.cite-doc-hit-pill:hover {
+  border-color: var(--line-strong) !important;
+  color: var(--text) !important;
+}
+
+.cite-doc-hit-pill b {
+  color: var(--text) !important;
+}
+
+.cite-doc-hit-pill small {
+  background: var(--panel) !important;
+  color: var(--muted) !important;
+}
+
+.cite-doc-hit-pill.active {
+  background: var(--ink) !important;
+  border-color: transparent !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.cite-doc-hit-pill.active b,
+.cite-doc-hit-pill.active em,
+.cite-doc-hit-pill.active small {
+  color: var(--ink-text) !important;
+}
+
+.cite-doc-hit-pill.active small {
+  background: rgba(255, 255, 255, 0.16) !important;
+}
+
+html[data-theme='dark'] .cite-doc-hit-pill.active small {
+  background: rgba(20, 22, 26, 0.14) !important;
+}
+
+.cite-list-row {
+  border-radius: 16px !important;
+  border: 1px solid rgba(255, 255, 255, 0.9) !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .cite-list-row {
+  border-color: rgba(255, 255, 255, 0.075) !important;
+}
+
+.cite-list-row.active {
+  border-color: var(--ink) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+/* ==========================================================================
+ * 7. HERO PIECE: 1:1 ZIXO Physical Stepped Silk-Pearl & Prismatic Opal Deck
+ *    Cards stand upright in architectural steps and tuck behind the real
+ *    translucent frosted glass reading shelf below!
+ * ========================================================================== */
+.cite-deck-root {
+  background: transparent !important;
+}
+
+.cite-deck-topbar {
+  padding: 8px 18px 4px !important;
+}
+
+.cite-deck-heading {
+  font-weight: 500 !important;
+  color: var(--text) !important;
+}
+
+.cite-deck-heading svg {
+  color: var(--text-secondary) !important;
+}
+
+.cite-deck-nav button,
+.cite-collapse-btn {
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  background: var(--panel-2) !important;
+  color: var(--text) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .cite-deck-nav button,
+html[data-theme='dark'] .cite-collapse-btn {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.cite-deck-mode-switch {
+  border-radius: 999px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--panel-3) !important;
+  padding: 3px !important;
+}
+
+.cite-deck-mode-switch button {
+  border-radius: 999px !important;
+  color: var(--muted) !important;
+  font-weight: 600 !important;
+}
+
+.cite-deck-mode-switch button.active {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.cite-juice-showcase {
+  position: relative !important;
+  width: 100% !important;
+  padding: 8px 0 0 !important;
+  overflow: visible !important;
+}
+
+/* Soft Optical Caustic Bloom behind the Stepped Deck */
+.cite-luminous-bloom {
+  position: absolute !important;
+  left: 50% !important;
+  top: 52% !important;
+  transform: translate(-50%, -50%) !important;
+  width: min(860px, 94%) !important;
+  height: 190px !important;
+  border-radius: 50% !important;
+  background:
+    radial-gradient(ellipse 36% 65% at 50% 48%, rgba(235, 224, 200, 0.72) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 62% at 24% 60%, rgba(186, 222, 246, 0.44) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 62% at 76% 60%, rgba(232, 206, 244, 0.42) 0%, transparent 72%) !important;
+  filter: blur(28px) !important;
+  pointer-events: none;
+  z-index: 0 !important;
+}
+
+html[data-theme='dark'] .cite-luminous-bloom {
+  background:
+    radial-gradient(ellipse 38% 65% at 50% 48%, rgba(215, 204, 184, 0.16) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 60% at 24% 60%, rgba(140, 178, 224, 0.14) 0%, transparent 72%),
+    radial-gradient(ellipse 34% 60% at 76% 60%, rgba(186, 166, 224, 0.13) 0%, transparent 72%) !important;
+}
+
+.cite-deck-stage {
+  position: relative !important;
+  z-index: 2 !important;
+  width: 100% !important;
+  height: 204px !important;
+  min-height: 204px !important;
+  display: flex !important;
+  align-items: flex-start !important;
+  justify-content: center !important;
+  padding-top: 8px !important;
+  overflow: hidden !important;
+}
+
+/* Upright Stepped Architectural Cards */
+.cite-3d-card {
+  position: absolute !important;
+  top: 10px;
+  width: min(350px, calc(100% - 44px)) !important;
+  height: 206px !important;
+  min-height: 206px !important;
+  padding: 18px 20px 38px !important;
+  border-radius: 22px !important;
+  overflow: hidden !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 9px !important;
+  cursor: pointer;
+  transform-origin: center bottom;
+  transition:
+    transform 0.42s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.3s ease,
+    box-shadow 0.3s ease,
+    filter 0.3s ease !important;
+}
+
+/* LIGHT CENTER CARD: Rich Liquid Satin Champagne Pearl (1:1 ZIXO Center Hero Card) */
+.cite-3d-card.is-center {
+  border: 1px solid rgba(255, 255, 255, 0.98) !important;
+  background:
+    radial-gradient(ellipse 85% 95% at 14% 10%, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0) 56%),
+    radial-gradient(ellipse 92% 84% at 88% 82%, rgba(206, 186, 148, 0.86) 0%, rgba(206, 186, 148, 0) 64%),
+    radial-gradient(ellipse 68% 76% at 50% 56%, rgba(240, 228, 202, 0.88) 0%, rgba(224, 208, 178, 0.56) 62%, transparent 100%),
+    linear-gradient(138deg, #fffdf8 0%, #f3ebd9 36%, #dfcfaF 68%, #f7f0e2 100%) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 1),
+    inset 0 -1px 2px rgba(158, 134, 96, 0.28),
+    0 24px 52px -12px rgba(34, 30, 22, 0.18),
+    0 6px 18px rgba(34, 30, 22, 0.08) !important;
+}
+
+/* DARK CENTER CARD: Brushed Warm Champagne Titanium Obsidian */
+html[data-theme='dark'] .cite-3d-card.is-center {
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  background:
+    radial-gradient(ellipse 82% 92% at 14% 10%, rgba(255, 255, 255, 0.15) 0%, transparent 56%),
+    radial-gradient(ellipse 88% 76% at 86% 84%, rgba(214, 190, 150, 0.3) 0%, transparent 62%),
+    radial-gradient(ellipse 64% 72% at 54% 48%, rgba(72, 70, 66, 0.65) 0%, transparent 72%),
+    linear-gradient(138deg, #32312e 0%, #1e2026 46%, #2c2721 76%, #181a20 100%) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.26),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.5),
+    0 26px 56px -10px rgba(0, 0, 0, 0.76) !important;
+}
+
+/* LIGHT FLANKING CARDS: Distinct Rainbow-Opal Prismatic Caustics (Left vs Right) */
+.cite-3d-card.is-flank {
+  border: 1px solid rgba(255, 255, 255, 0.96) !important;
+  background:
+    radial-gradient(ellipse 78% 76% at 16% 88%, rgba(144, 212, 255, 0.58) 0%, transparent 60%),
+    radial-gradient(ellipse 72% 70% at 56% 92%, rgba(255, 194, 174, 0.52) 0%, transparent 58%),
+    radial-gradient(ellipse 72% 68% at 88% 82%, rgba(220, 180, 252, 0.52) 0%, transparent 60%),
+    radial-gradient(ellipse 65% 58% at 52% 8%, rgba(255, 255, 255, 0.98) 0%, transparent 66%),
+    linear-gradient(155deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 247, 254, 0.94) 58%, rgba(248, 240, 252, 0.92) 100%) !important;
+  backdrop-filter: blur(18px) saturate(165%) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 1),
+    0 16px 36px -10px rgba(15, 23, 42, 0.13) !important;
+}
+
+.cite-3d-card.is-flank.is-left-outer {
+  background:
+    radial-gradient(ellipse 80% 78% at 14% 84%, rgba(152, 214, 236, 0.52) 0%, transparent 62%),
+    radial-gradient(ellipse 74% 72% at 84% 86%, rgba(196, 206, 224, 0.56) 0%, transparent 62%),
+    linear-gradient(150deg, #fafcfe 0%, #e4eaf2 56%, #d8e1ed 100%) !important;
+}
+
+.cite-3d-card.is-flank.is-right-outer {
+  background:
+    radial-gradient(ellipse 78% 76% at 84% 86%, rgba(248, 198, 186, 0.54) 0%, transparent 62%),
+    radial-gradient(ellipse 74% 70% at 18% 84%, rgba(232, 214, 188, 0.52) 0%, transparent 62%),
+    linear-gradient(150deg, #fffdfa 0%, #f4eee8 56%, #ece3dc 100%) !important;
+}
+
+/* DARK FLANKING CARDS: Smoked Holographic Moonstone Prism */
+html[data-theme='dark'] .cite-3d-card.is-flank {
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background:
+    radial-gradient(ellipse 78% 74% at 16% 88%, rgba(114, 178, 244, 0.28) 0%, transparent 60%),
+    radial-gradient(ellipse 72% 70% at 56% 92%, rgba(226, 158, 148, 0.22) 0%, transparent 58%),
+    radial-gradient(ellipse 72% 68% at 88% 82%, rgba(182, 144, 238, 0.26) 0%, transparent 60%),
+    linear-gradient(155deg, rgba(38, 41, 52, 0.96) 0%, rgba(25, 28, 36, 0.94) 62%, rgba(22, 22, 32, 0.96) 100%) !important;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.15),
+    0 16px 38px -8px rgba(0, 0, 0, 0.66) !important;
+}
+
+/* Evidence Dock Well — Sculpted Misty Silver / Deep Obsidian with Luminous Halo */
+.lit-bottom-evidence-zone {
+  background:
+    radial-gradient(ellipse 68% 140px at 50% 6%, rgba(246, 234, 206, 0.56), transparent 72%),
+    radial-gradient(ellipse 52% 130px at 26% 12%, rgba(182, 220, 252, 0.42), transparent 70%),
+    radial-gradient(ellipse 52% 130px at 74% 12%, rgba(236, 202, 246, 0.42), transparent 70%),
+    linear-gradient(180deg, #dfe2e9 0%, #d5d9e2 100%) !important;
+}
+
+html[data-theme='dark'] .lit-bottom-evidence-zone {
+  background:
+    radial-gradient(ellipse 64% 140px at 50% 6%, rgba(214, 194, 158, 0.14), transparent 72%),
+    radial-gradient(ellipse 52% 130px at 26% 12%, rgba(118, 174, 238, 0.12), transparent 70%),
+    radial-gradient(ellipse 52% 130px at 74% 12%, rgba(184, 144, 232, 0.12), transparent 70%),
+    linear-gradient(180deg, #13161d 0%, #0c0e13 100%) !important;
+}
+
+.cite-3d-card.is-flank:hover {
+  opacity: 0.98 !important;
+  border-color: rgba(255, 255, 255, 1) !important;
+}
+
+html[data-theme='dark'] .cite-3d-card.is-flank:hover {
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+/* Flowing Silk Ribbon Wave SVG inside each card (Signature ZIXO Satin Fold) */
+.cite-card-silk-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cite-3d-card.is-center .cite-card-silk-wave {
+  color: #cdb993;
+}
+
+html[data-theme='dark'] .cite-3d-card.is-center .cite-card-silk-wave {
+  color: #c2b093;
+}
+
+.cite-3d-card.is-flank .cite-card-silk-wave {
+  color: #b7c9df;
+}
+
+html[data-theme='dark'] .cite-3d-card.is-flank .cite-card-silk-wave {
+  color: #9bb1cf;
+}
+
+.cite-wave-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  opacity: 0.72;
+}
+
+.cite-deck-dots.is-inline {
+  margin: 0 4px 0 0 !important;
+}
+
+.cite-3d-card-sheen {
+  position: absolute !important;
+  inset: 0 !important;
+  background: linear-gradient(
+    122deg,
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.08) 32%,
+    transparent 52%,
+    rgba(255, 255, 255, 0.22) 100%
+  ) !important;
+  pointer-events: none;
+  z-index: 1;
+}
+
+html[data-theme='dark'] .cite-3d-card-sheen {
+  background: linear-gradient(
+    122deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.02) 34%,
+    transparent 56%,
+    rgba(255, 255, 255, 0.06) 100%
+  ) !important;
+}
+
+/* Minimal Luxury Typography Inside the Card */
+.cite-3d-card-head {
+  position: relative;
+  z-index: 2;
+  align-items: center !important;
+  justify-content: space-between;
+  gap: 8px !important;
+}
+
+.cite-3d-index {
+  padding: 3px 9px !important;
+  border-radius: 999px !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.02em;
+}
+
+.cite-3d-meta b {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.015em;
+  color: var(--text) !important;
+}
+
+.cite-3d-meta small {
+  font-size: 10.5px !important;
+  color: var(--text-secondary) !important;
+}
+
+.cite-3d-score {
+  padding: 3px 9px !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--line) !important;
+  background: rgba(255, 255, 255, 0.62) !important;
+  color: var(--text) !important;
+  font-size: 10px !important;
+  font-weight: 600 !important;
+  backdrop-filter: blur(8px);
+}
+
+html[data-theme='dark'] .cite-3d-score {
+  background: rgba(255, 255, 255, 0.09) !important;
+  color: var(--text) !important;
+}
+
+.cite-3d-snippet {
+  position: relative;
+  z-index: 2;
+  font-size: 11.5px !important;
+  line-height: 1.55 !important;
+  color: var(--text-secondary) !important;
+  -webkit-line-clamp: 3 !important;
+}
+
+.cite-3d-foot {
+  position: relative;
+  z-index: 2;
+  border-top: 1px solid var(--line) !important;
+  padding-top: 8px !important;
+}
+
+.cite-active-tag {
+  color: var(--text-secondary) !important;
+  font-weight: 600 !important;
+}
+
+.cite-locate-btn {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  font-weight: 600 !important;
+}
+
+/* THE REAL FROSTED GLASS SHELF: Overlaps the bottom edge of the 5 cards so their
+ * silk pearl & prismatic glow physically bleeds through the blurred glass! */
+.cite-frosted-lip {
+  display: none !important;
+}
+
+.cite-deck-root.is-studio-dock .cite-inline-reader {
+  position: relative !important;
+  z-index: 35 !important;
+  margin-top: -36px !important;
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(248, 249, 251, 0.92) 34%,
+    rgba(246, 247, 250, 0.96) 100%
+  ) !important;
+  backdrop-filter: blur(28px) saturate(170%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(170%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 -14px 36px -12px rgba(15, 23, 42, 0.08),
+    0 12px 30px -10px rgba(15, 23, 42, 0.06) !important;
+}
+
+html[data-theme='dark'] .cite-deck-root.is-studio-dock .cite-inline-reader {
+  border-color: rgba(255, 255, 255, 0.13) !important;
+  background: linear-gradient(
+    180deg,
+    rgba(28, 31, 38, 0.68) 0%,
+    rgba(20, 22, 27, 0.9) 34%,
+    rgba(17, 19, 24, 0.96) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    0 -16px 40px -10px rgba(0, 0, 0, 0.56),
+    0 14px 36px -10px rgba(0, 0, 0, 0.55) !important;
+}
+
+/* Standalone compact frosted shelf bar when inlineReader is off */
+.cite-compact-shelf {
+  position: relative;
+  z-index: 35;
+  margin-top: -32px;
+  padding: 12px 18px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(248, 249, 251, 0.94) 100%);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 -12px 28px -10px rgba(15, 23, 42, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+html[data-theme='dark'] .cite-compact-shelf {
+  border-color: rgba(255, 255, 255, 0.13);
+  background: linear-gradient(180deg, rgba(28, 31, 38, 0.68) 0%, rgba(19, 21, 26, 0.94) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 -14px 32px -10px rgba(0, 0, 0, 0.52);
+}
+
+.cite-compact-shelf-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cite-compact-shelf-info b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cite-compact-shelf-info small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ==========================================================================
+ * 8. Knowledge Graph & Co-occurrence Studio — Precision Instrument Panels
+ * ========================================================================== */
+.kg-sidebar {
+  background: var(--panel) !important;
+  border-right: 1px solid var(--line) !important;
+}
+
+.kg-mode-pill {
+  border-radius: 999px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--panel-3) !important;
+  padding: 4px !important;
+}
+
+.kg-mode-pill button {
+  border-radius: 999px !important;
+  font-weight: 600 !important;
+}
+
+.kg-mode-pill button.active {
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.kg-sci-strip > div,
+.kg-core-slider,
+.kg-detail-drawer,
+.kg-inspector-card,
+.cooc-inspector-card {
+  border-radius: 18px !important;
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+html[data-theme='dark'] .kg-sci-strip > div,
+html[data-theme='dark'] .kg-core-slider,
+html[data-theme='dark'] .kg-detail-drawer,
+html[data-theme='dark'] .kg-inspector-card,
+html[data-theme='dark'] .cooc-inspector-card {
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+/* Always crisp alabaster text over the deep-space 3D cosmic KG canvas */
+.kg-stage.is-cosmic .kg-empty-overlay .empty-state,
+.kg-stage.is-cosmic .kg-empty-overlay b {
+  color: #f1f3f6 !important;
+}
+
+.kg-stage.is-cosmic .kg-empty-overlay span,
+.kg-stage.is-cosmic .kg-empty-overlay svg {
+  color: rgba(241, 243, 246, 0.72) !important;
+}
+
+.cooc-method-toggle b {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* ==========================================================================
+ * 9. Fifth Sidebar Wide Tile & Multi-Panel Topic Feature-Term Chord Studio
+ * ========================================================================== */
+.lit-nav-tile.is-wide {
+  grid-column: 1 / -1 !important;
+  min-height: 60px !important;
+  padding: 11px 13px !important;
+  justify-content: center !important;
+}
+
+.lit-nav-tile.is-wide .lit-tile-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lit-nav-tile.is-wide .lit-tile-top em {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.chord-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.chord-slider-head b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.lit-wide-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+.lit-wide-copy b {
+  line-height: 1.25;
+}
+
+.lit-wide-copy small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.chord-studio {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.chord-sidebar {
+  width: 288px !important;
+  flex: 0 0 288px !important;
+  overflow-y: auto;
+  gap: 11px !important;
+}
+
+.chord-slider-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.chord-select-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chord-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.chord-field select {
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.chord-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chord-ai-name-btn {
+  width: 100%;
+  height: 34px;
+  justify-content: center;
+  font-size: 12px !important;
+}
+
+.chord-main-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chord-stage-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px 8px;
+  flex-wrap: wrap;
+}
+
+.chord-topic-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chord-topic-tabs button {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: var(--panel-2);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-tile);
+  transition: all 0.16s ease;
+}
+
+html[data-theme='dark'] .chord-topic-tabs button {
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+.chord-topic-tabs button.active {
+  background: var(--ink);
+  color: var(--ink-text);
+  border-color: transparent;
+  box-shadow: var(--shadow-soft);
+}
+
+.chord-stage-tip {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chord-panels-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 20px 18px;
+  display: flex;
+  flex-direction: column;
+}
+
+.chord-empty {
+  margin: auto;
+  padding: 48px 24px;
+}
+
+.chord-panels-grid {
+  display: grid;
+  gap: 16px;
+  align-items: stretch;
+  flex: 1 1 auto;
+}
+
+.chord-panels-grid.count-1 {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chord-panels-grid.count-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.chord-panels-grid.count-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.chord-panels-grid.is-focused {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (max-width: 1220px) {
+  .chord-panels-grid.count-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .chord-panels-grid.count-2,
+  .chord-panels-grid.count-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.chord-panel-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  background:
+    radial-gradient(ellipse 80% 70% at 50% 8%, rgba(255, 255, 255, 0.96), transparent 68%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(246, 248, 251, 0.78) 100%);
+  backdrop-filter: blur(22px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 14px 36px -10px rgba(15, 23, 42, 0.1);
+  padding: 12px 14px 14px;
+  min-height: 360px;
+}
+
+html[data-theme='dark'] .chord-panel-card {
+  border-color: rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(ellipse 80% 70% at 50% 8%, rgba(255, 255, 255, 0.05), transparent 68%),
+    linear-gradient(180deg, rgba(26, 29, 36, 0.88) 0%, rgba(18, 20, 26, 0.88) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 18px 42px -10px rgba(0, 0, 0, 0.6);
+}
+
+.chord-panel-card.is-single-card {
+  min-height: 520px;
+}
+
+.chord-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chord-panel-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.chord-code-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--ink-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.chord-zoom-btn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.chord-zoom-btn:hover {
+  background: var(--ink);
+  color: var(--ink-text);
+  border-color: transparent;
+}
+
+.chord-svg-wrap {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 290px;
+}
+
+.chord-svg {
+  width: 100%;
+  height: 100%;
+  max-height: 460px;
+  overflow: visible;
+  user-select: none;
+}
+
+.chord-panel-card.is-single-card .chord-svg {
+  max-height: 600px;
+}
+
+.chord-ribbon {
+  cursor: pointer;
+  transition: fill-opacity 0.2s ease;
+}
+
+.chord-arc-group {
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.chord-arc-path {
+  stroke: rgba(54, 58, 68, 0.48);
+  stroke-width: 0.85;
+}
+
+html[data-theme='dark'] .chord-arc-path {
+  stroke: rgba(255, 255, 255, 0.28);
+}
+
+.chord-arc-label {
+  fill: var(--text);
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.chord-arc-label.is-lit {
+  font-weight: 700;
+}
+
+.chord-leader-line {
+  stroke: rgba(78, 84, 98, 0.48);
+  stroke-width: 0.78;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+html[data-theme='dark'] .chord-leader-line {
+  stroke: rgba(220, 226, 238, 0.42);
+}
+
+.chord-panel-caption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+.chord-caption-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.chord-caption-btn b {
+  font-weight: 600;
+}
+
+.chord-caption-btn svg {
+  opacity: 0.4;
+  transition: opacity 0.16s ease;
+}
+
+.chord-caption-btn:hover {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.chord-caption-btn:hover svg {
+  opacity: 0.9;
+}
+
+.chord-caption-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chord-caption-form input {
+  width: 190px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ink);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+/* Floating Evidence Inspector Drawer */
+.chord-inspector-drawer {
+  position: absolute;
+  top: 56px;
+  right: 20px;
+  bottom: 58px;
+  width: 326px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  background: var(--glass-strong);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: var(--inner-rim), var(--shadow);
+  overflow: hidden;
+}
+
+html[data-theme='dark'] .chord-inspector-drawer {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(22, 24, 31, 0.92);
+}
+
+.chord-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chord-inspector-head h4 {
+  margin: 7px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.chord-inspector-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chord-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chord-metric-grid > div {
+  padding: 9px 11px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chord-metric-grid small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.chord-metric-grid b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.chord-inspector-section h5 {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.chord-partner-list,
+.chord-doc-links,
+.chord-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chord-partner-row,
+.chord-doc-link-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.chord-partner-row:hover,
+.chord-doc-link-btn:hover {
+  border-color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.chord-partner-row em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chord-doc-link-btn {
+  justify-content: flex-start;
+}
+
+.chord-doc-link-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chord-evidence-card {
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chord-evidence-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.chord-evidence-head b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.chord-evidence-head span {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.chord-evidence-card p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.chord-open-pdf-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.chord-open-pdf-btn:hover {
+  background: var(--ink);
+  color: var(--ink-text);
+  border-color: transparent;
+}
+
+.chord-empty-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ==========================================================================
+ * 10. CiteSpace Cluster Summary Table Modal (Three-Line Academic Table)
+ * ========================================================================== */
+.citespace-table-modal {
+  width: min(980px, calc(100vw - 40px)) !important;
+  max-height: min(84vh, 760px) !important;
+  display: flex;
+  flex-direction: column;
+}
+
+.citespace-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.citespace-verdict-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.citespace-stat-chip {
+  padding: 10px 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: var(--panel-2);
+  box-shadow: var(--shadow-tile);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+html[data-theme='dark'] .citespace-stat-chip {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.citespace-stat-chip small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.citespace-stat-chip b {
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.citespace-stat-chip em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.citespace-stat-chip em.tone-high,
+.citespace-sil-val.tone-high {
+  color: var(--green);
+}
+
+.citespace-stat-chip em.tone-mid,
+.citespace-sil-val.tone-mid {
+  color: var(--text-secondary);
+}
+
+.citespace-stat-chip em.tone-low,
+.citespace-sil-val.tone-low {
+  color: var(--amber-strong);
+}
+
+.citespace-table-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px 20px 18px;
+}
+
+.citespace-pub-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  border-top: 2px solid var(--text);
+  border-bottom: 2px solid var(--text);
+}
+
+.citespace-pub-table thead th {
+  padding: 10px 10px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  border-bottom: 1px solid var(--line-strong);
+  white-space: nowrap;
+  background: var(--panel);
+}
+
+.citespace-pub-table tbody td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  vertical-align: top;
+}
+
+.citespace-pub-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.citespace-pub-table tbody tr:hover td {
+  background: rgba(15, 23, 42, 0.025);
+}
+
+html[data-theme='dark'] .citespace-pub-table tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.citespace-cid-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--ink-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.citespace-sil-val {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.citespace-llr-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.citespace-llr-terms {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.citespace-modal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Settings Theme Choices — Alabaster Ceramic / Obsidian Titanium */
+.theme-choices button {
+  border-radius: 16px !important;
+  border: 1px solid var(--line) !important;
+  background: var(--panel-2) !important;
+  box-shadow: var(--shadow-tile) !important;
+}
+
+.theme-choices button.active {
+  border-color: var(--ink) !important;
+  background: var(--ink) !important;
+  color: var(--ink-text) !important;
+  box-shadow: var(--shadow-soft) !important;
+}
+
+.theme-choices button.active b,
+.theme-choices button.active span,
+.theme-choices button.active svg {
+  color: var(--ink-text) !important;
+}
+
+/* Responsive safeguard for 4-column KPI bar */
+@media (max-width: 980px) {
+  .lit-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .lit-kpi-strip article:nth-child(3)::before {
+    display: none;
+  }
+  .lit-kpi-strip article:nth-child(n + 3) {
+    border-top: 1px solid var(--line) !important;
+  }
+}
+
+/* GIS StylePanel — Color Ramp Reverse Toggle */
+.ramp-title-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ramp-reverse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text-secondary, var(--muted));
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+
+.ramp-reverse-btn:hover {
+  border-color: var(--ink);
+  color: var(--text);
+  transform: translateY(-0.5px);
+}
+
+.ramp-reverse-btn.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--ink-text);
+}
+
+.ramp-reverse-btn.active svg {
+  color: var(--ink-text);
+}
+
+.ramp-reverse-btn.active span {
+  color: var(--ink-text) !important;
+}
+
+/* Snapshot Status Bar across KG / Co-occurrence / Topic Chord */
+.viz-snapshot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.viz-snapshot-bar.is-stale {
+  border-color: rgba(217, 138, 43, 0.45);
+  background: rgba(217, 138, 43, 0.09);
+  color: var(--text);
+}
+
+html[data-theme='dark'] .viz-snapshot-bar.is-stale {
+  border-color: rgba(245, 180, 74, 0.36);
+  background: rgba(245, 180, 74, 0.12);
+}
+
+.viz-snapshot-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.viz-snapshot-info svg {
+  flex: 0 0 auto;
+  color: #16a34a;
+}
+
+.viz-snapshot-bar.is-stale .viz-snapshot-info svg {
+  color: #d97706;
+}
+
+.viz-snapshot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.viz-snapshot-btn:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.viz-snapshot-btn.is-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--ink-text);
+}
+
+.viz-snapshot-btn.is-primary svg,
+.viz-snapshot-btn.is-primary span {
+  color: var(--ink-text);
+}
+
+/* Topic Chord Hover-Wheel Zoom Controls & Stage Cue */
+.chord-panel-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chord-zoom-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 24px;
+  padding: 0 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.chord-zoom-capsule button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  min-width: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.chord-zoom-capsule button:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.chord-zoom-capsule .chord-zoom-pct {
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  font-weight: 500;
+}
+
+.chord-zoom-capsule .chord-zoom-pct.is-active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.chord-svg-wrap {
+  position: relative;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.chord-svg-wrap:hover {
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+
+html[data-theme='dark'] .chord-svg-wrap:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.chord-svg-wrap.is-dragging {
+  cursor: grabbing;
+}

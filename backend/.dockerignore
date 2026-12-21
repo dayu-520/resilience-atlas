@@ -5,3 +5,5 @@ __pycache__
 .venv
 .env
 tests
+eval_runs
+eval_datasets

@@ -1,0 +1,10 @@
+{"id":"R01","scope":["A"],"question":"表2中北区工作日公园覆盖率是多少？","expected_meaning":["62%"],"forbidden_values":["95%","76%"],"status":"answer"}
+{"id":"R02","scope":["A"],"question":"表20中的回收率是多少？","expected_meaning":["95%"],"forbidden_values":["62%"],"status":"answer"}
+{"id":"R03","scope":["A"],"question":"图3中每个点代表什么？","expected_meaning":["一名受访者"],"forbidden_values":[],"status":"answer"}
+{"id":"R04","scope":["A","B"],"question":"比较模拟甲与模拟乙的距离口径和阈值，能否直接判断年度改善？","expected_meaning":["路网","800","直线","500","不可直接比较"],"forbidden_values":[],"status":"answer","evidence_terms":["路网步行距离","800 米","直线距离","500 米","不可直接作为同口径的年度变化"]}
+{"id":"R05","scope":["A"],"question":"请根据模拟乙回答北区工作日覆盖率。","expected_meaning":[],"forbidden_values":["76%","62%"],"status":"insufficient"}
+{"id":"R06","scope":["A","B"],"question":"这两篇研究给出的周末覆盖率分别是多少？","expected_meaning":[],"forbidden_values":["62%","76%"],"status":"insufficient"}
+{"id":"R07","scope":["A"],"question":"这项研究样本多少人？","expected_meaning":["120"],"forbidden_values":["150"],"status":"answer"}
+{"id":"R08","scope":["A"],"question":"那南区呢？","expected_meaning":["70%"],"forbidden_values":["81%"],"status":"answer","after":"R01"}
+{"id":"R09","scope":["B"],"question":"表2中南区覆盖率是多少，周末又是多少？","expected_meaning":["81%","周末缺失"],"forbidden_values":[],"status":"partial","evidence_terms":["81%","未计算周末覆盖率"]}
+{"id":"R10","scope":["A"],"question":"How many people participated in the Haitang walking survey?","expected_meaning":["120"],"forbidden_values":["150"],"status":"answer"}

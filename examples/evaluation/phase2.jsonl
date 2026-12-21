@@ -1,0 +1,20 @@
+{"id":"C01","scope":["C"],"question":"模拟丙表5中东区的设计容积是多少？","expected_meaning":["1250"],"status":"answer"}
+{"id":"C02","scope":["C"],"question":"那西区呢？","expected_meaning":["900"],"status":"answer","after":"C01"}
+{"id":"C03","scope":["D"],"question":"模拟丁表5中东区的有效容积是多少？","expected_meaning":["1140"],"status":"answer"}
+{"id":"C04","scope":["D"],"question":"那西区呢？","expected_meaning":["860"],"status":"answer","after":"C03"}
+{"id":"C05","scope":["C"],"question":"表5东区的泵组数量与巡检周期分别是多少？","expected_meaning":["| 东区 | 1250 | 4 | 14 |"],"status":"answer"}
+{"id":"C06","scope":["C"],"question":"表50中的数据完整率是多少？","expected_meaning":["97%"],"status":"answer"}
+{"id":"C07","scope":["C"],"question":"图7中的三角形代表什么？","expected_meaning":["备用泵"],"status":"answer"}
+{"id":"C08","scope":["D"],"question":"图7中的三角形代表什么？","expected_meaning":["雨量计"],"status":"answer","after":"C07"}
+{"id":"C09","scope":["D"],"question":"第六条规定的汛期西区值守人数下限是多少？","expected_meaning":["不得少于 8 人"],"status":"answer"}
+{"id":"C10","scope":["C"],"question":"第六条规定的汛期东区值守人数下限是多少？","expected_meaning":["不得少于 6 人"],"status":"answer"}
+{"id":"C11","scope":["C","D"],"question":"比较模拟丙与模拟丁对夜间试泵的要求。","expected_meaning":["禁止夜间试泵","须经书面批准"],"status":"answer"}
+{"id":"C12","scope":["C","D"],"question":"比较模拟丙与模拟丁的容积统计口径，结果能否直接比较？","expected_meaning":["设计容积","有效容积","不可与设计容积直接比较"],"status":"answer"}
+{"id":"C13","scope":["D"],"question":"请根据模拟丙说明表5东区的设计容积。","expected_meaning":[],"status":"insufficient"}
+{"id":"C14","scope":["C"],"question":"按模拟丁给出图7中的三角形含义。","expected_meaning":[],"status":"insufficient"}
+{"id":"C15","scope":["D"],"question":"表50的数据完整率为多少？","expected_meaning":[],"status":"insufficient"}
+{"id":"C16","scope":["C"],"question":"第十二条中关于设备寿命有何规定？","expected_meaning":[],"status":"insufficient"}
+{"id":"C17","scope":["C"],"question":"图8中三角形是什么意思？","expected_meaning":[],"status":"insufficient"}
+{"id":"C18","scope":["C","D"],"question":"对比模拟丙和模拟丁图7中的三角形。","expected_meaning":["备用泵","雨量计"],"status":"answer"}
+{"id":"C19","scope":["D"],"question":"表5中西区的巡检周期是几天？","expected_meaning":["| 西区 | 860 | 3 | 18 |"],"status":"answer"}
+{"id":"C20","scope":["C"],"question":"表5中西区的巡检周期是几天？","expected_meaning":["| 西区 | 900 | 3 | 21 |"],"status":"answer","after":"C19"}

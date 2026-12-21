@@ -1,10 +1,11 @@
 import { booleanPointInPolygon, point } from '@turf/turf'
 import type { Feature, FeatureCollection, MultiPolygon, Polygon } from 'geojson'
 import localforage from 'localforage'
+import { transformGeoJsonGcj02ToWgs84 } from './coordTransform'
 
 type RegionFeature = Feature<Polygon | MultiPolygon, { adcode: number; name: string; parent?: { adcode?: number } }>
 const cache = localforage.createInstance({ name: 'ResilienceAtlas', storeName: 'adminBoundaries' })
-const KEY = 'jjj-v1'
+const KEY = 'jjj-wgs84-v2'
 let memory: RegionFeature[] | null = null
 
 export async function loadAdminBoundaries(): Promise<RegionFeature[]> {
@@ -15,7 +16,8 @@ export async function loadAdminBoundaries(): Promise<RegionFeature[]> {
   const responses = await Promise.allSettled(codes.map(async (code) => {
     const response = await fetch(`https://geo.datav.aliyun.com/areas_v3/bound/geojson?code=${code}`)
     if (!response.ok) throw new Error('行政区数据下载失败')
-    return response.json() as Promise<FeatureCollection<Polygon | MultiPolygon, RegionFeature['properties']>>
+    const raw = (await response.json()) as FeatureCollection<Polygon | MultiPolygon, RegionFeature['properties']>
+    return transformGeoJsonGcj02ToWgs84(raw)
   }))
   memory = responses.flatMap((result) => result.status === 'fulfilled' ? result.value.features : []) as RegionFeature[]
   if (memory.length) await cache.setItem(KEY, memory)

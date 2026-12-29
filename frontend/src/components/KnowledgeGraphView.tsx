@@ -27,10 +27,8 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import {
-  VIZ_FONT_FAMILIES,
   useVizTypography,
-  type VizFontFamilyKey,
-  type VizFontWeightKey,
+  type VizTypographyPrefs,
 } from '../lib/vizTypography'
 import { useAppStore } from '../store'
 import type {
@@ -45,6 +43,8 @@ import type {
 } from '../types'
 import { CorpusFilterSection } from './CorpusFilterSection'
 import { SnapshotStatusBar } from './SnapshotStatusBar'
+import { GraphInsightPanel } from './GraphInsightPanel'
+import { VizTypographyPanel } from './VizTypographyPanel'
 
 interface Props {
   workspaceId: string
@@ -253,6 +253,96 @@ interface Cam3D {
   cz: number
 }
 
+interface LabelBox {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox, pad = 2): boolean {
+  return !(a.x1 + pad < b.x0 || a.x0 - pad > b.x1 || a.y1 + pad < b.y0 || a.y0 - pad > b.y1)
+}
+
+function findNodeLabelPlacement(
+  cx: number,
+  cy: number,
+  rad: number,
+  boxW: number,
+  boxH: number,
+  placed: LabelBox[],
+  forceDraw: boolean,
+): { box: LabelBox; anchorX: number; topY: number } | null {
+  const gap = Math.max(4, rad + 5)
+  const candidates = [
+    // 1. Below node (default)
+    { anchorX: cx, topY: cy + gap },
+    // 2. Above node
+    { anchorX: cx, topY: cy - gap - boxH },
+    // 3. Right of node
+    { anchorX: cx + gap + boxW * 0.5, topY: cy - boxH * 0.5 },
+    // 4. Left of node
+    { anchorX: cx - gap - boxW * 0.5, topY: cy - boxH * 0.5 },
+  ]
+  for (const cand of candidates) {
+    const box: LabelBox = {
+      x0: cand.anchorX - boxW * 0.5,
+      y0: cand.topY,
+      x1: cand.anchorX + boxW * 0.5,
+      y1: cand.topY + boxH,
+    }
+    if (!placed.some((b) => boxesOverlap(box, b, 2))) {
+      return { box, anchorX: cand.anchorX, topY: cand.topY }
+    }
+  }
+  if (forceDraw) {
+    const first = candidates[0]
+    return {
+      box: {
+        x0: first.anchorX - boxW * 0.5,
+        y0: first.topY,
+        x1: first.anchorX + boxW * 0.5,
+        y1: first.topY + boxH,
+      },
+      anchorX: first.anchorX,
+      topY: first.topY,
+    }
+  }
+  return null
+}
+
+function findEdgeLabelPlacement(
+  sx: number,
+  sy: number,
+  cx: number,
+  cy: number,
+  tx: number,
+  ty: number,
+  boxW: number,
+  boxH: number,
+  placed: LabelBox[],
+  forceDraw: boolean,
+): { x: number; y: number; box: LabelBox } | null {
+  const tSlots = [0.5, 0.36, 0.64, 0.26, 0.74]
+  let fallback: { x: number; y: number; box: LabelBox } | null = null
+  for (const t of tSlots) {
+    const inv = 1 - t
+    const px = inv * inv * sx + 2 * inv * t * cx + t * t * tx
+    const py = inv * inv * sy + 2 * inv * t * cy + t * t * ty
+    const box: LabelBox = {
+      x0: px - boxW * 0.5,
+      y0: py - boxH * 0.5,
+      x1: px + boxW * 0.5,
+      y1: py + boxH * 0.5,
+    }
+    if (!fallback) fallback = { x: px, y: py, box }
+    if (!placed.some((b) => boxesOverlap(box, b, 2.5))) {
+      return { x: px, y: py, box }
+    }
+  }
+  return forceDraw ? fallback : null
+}
+
 function computeQuadraticControl(
   sx: number,
   sy: number,
@@ -317,6 +407,7 @@ export function KnowledgeGraphView({
   const [searchQuery, setSearchQuery] = useState('')
   const [maxNodes, setMaxNodes] = useState(90)
   const [filterProjectId, setFilterProjectId] = useState<string | null>(null)
+  const [refining, setRefining] = useState(false)
   const [excludeDocIds, setExcludeDocIds] = useState<string[]>([])
 
   const sourceVersions = useMemo(
@@ -338,8 +429,16 @@ export function KnowledgeGraphView({
 
   // Visual tuning sliders
   const [showVisualControls, setShowVisualControls] = useState(false)
-  // Shared typography synced across Chord / Co-occurrence / KG
-  const { prefs: typo, updatePrefs: updateTypo, fontCss, fontSvg, weightNum } = useVizTypography()
+  // Shared hierarchical typography synced across Chord / Co-occurrence / KG
+  const {
+    prefs: typo,
+    updatePrefs: updateTypo,
+    scaleBaseSize,
+    resetPrefs: resetTypo,
+    fontCss,
+    fontSvg,
+    weightNum,
+  } = useVizTypography()
   const [spacingScale, setSpacingScale] = useState(1.0)
   const [nodeScale, setNodeScale] = useState(1.0)
   const [edgeOpacity, setEdgeOpacity] = useState(0.42)
@@ -347,7 +446,6 @@ export function KnowledgeGraphView({
   const [autoRotate, setAutoRotate] = useState(true)
   const [showClusterHalos, setShowClusterHalos] = useState(true)
   const [physicsPaused, setPhysicsPaused] = useState(false)
-  const fontScale = typo.fontSize / 11.5
 
   // Selection
   const [selectedNodeState, setSelectedNode] = useState<GraphSimNode | null>(null)
@@ -375,8 +473,8 @@ export function KnowledgeGraphView({
   spacingRef.current = spacingScale
   const nodeScaleRef = useRef(nodeScale)
   nodeScaleRef.current = nodeScale
-  const fontScaleRef = useRef(fontScale)
-  fontScaleRef.current = fontScale
+  const typoRef = useRef<VizTypographyPrefs>(typo)
+  typoRef.current = typo
   const fontCssRef = useRef(fontCss)
   fontCssRef.current = fontCss
   const fontWeightRef = useRef(weightNum)
@@ -440,10 +538,15 @@ export function KnowledgeGraphView({
   }, [documents])
 
 
+  const inFlightRef = useRef(false)
+  const hasDataRef = useRef(false)
+  hasDataRef.current = Boolean(graphData)
+
   const fetchGraph = useCallback(
     async (options: { silent?: boolean; useSaved?: boolean; refresh?: boolean } = {}) => {
       if (!workspaceId || activeScopeRef.current !== queryScope) return
       const seq = ++requestSeqRef.current
+      inFlightRef.current = true
       if (!options.silent) {
         setResult(null)
         onStatsChange?.(null)
@@ -461,22 +564,27 @@ export function KnowledgeGraphView({
           refresh: options.refresh,
         })
         if (seq !== requestSeqRef.current) return
-        setSelectedNode(null)
-        setSelectedEdge(null)
+        if (!options.silent) {
+          setSelectedNode(null)
+          setSelectedEdge(null)
+        }
         setResult({ scope: queryScope, value: data })
         onStatsChange?.(data.stats)
       } catch (error) {
         if (seq !== requestSeqRef.current) return
-        setResult(null)
-        onStatsChange?.(null)
         if (!options.silent) {
+          setResult(null)
+          onStatsChange?.(null)
           onNotify({
             type: 'error',
             message: error instanceof Error ? error.message : '无法加载科研知识图谱',
           })
         }
       } finally {
-        if (seq === requestSeqRef.current) setLoading(false)
+        if (seq === requestSeqRef.current) {
+          inFlightRef.current = false
+          setLoading(false)
+        }
       }
     },
     [
@@ -507,12 +615,15 @@ export function KnowledgeGraphView({
   }, [queryScope, workspaceId])
 
   useEffect(() => {
-    const refresh = () => void fetchGraph({ useSaved: true })
-    const timer = window.setTimeout(refresh, 220)
-    window.addEventListener('focus', refresh)
+    const timer = window.setTimeout(() => void fetchGraph({ useSaved: true }), 120)
+    const onFocus = () => {
+      if (inFlightRef.current) return
+      void fetchGraph({ useSaved: true, silent: hasDataRef.current })
+    }
+    window.addEventListener('focus', onFocus)
     return () => {
       window.clearTimeout(timer)
-      window.removeEventListener('focus', refresh)
+      window.removeEventListener('focus', onFocus)
     }
     // The scope identifies the inputs to the current request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -554,12 +665,16 @@ export function KnowledgeGraphView({
   async function handleBuildGraph(force = false) {
     const seq = ++statusSeqRef.current
     try {
-      const st = await api.buildKnowledgeGraph(workspaceId, { force })
+      const st = await api.buildKnowledgeGraph(workspaceId, {
+        force,
+        project_id: filterProjectId || null,
+        auto_refine: true,
+      })
       if (activeScopeRef.current !== queryScope || seq !== statusSeqRef.current) return
       setStatusResult({ scope: queryScope, value: st })
       onNotify({
         type: 'info',
-        message: force ? '已启动知识图谱全量重构任务' : '已启动知识图谱增量抽取任务',
+        message: force ? '已启动知识图谱全量重构任务' : '已启动知识图谱增量抽取任务（完成后自动 AI 消歧）',
       })
     } catch (error) {
       if (activeScopeRef.current !== queryScope || seq !== statusSeqRef.current) return
@@ -568,6 +683,28 @@ export function KnowledgeGraphView({
         type: 'error',
         message: error instanceof Error ? error.message : '启动知识图谱构建失败',
       })
+    }
+  }
+
+  async function handleRefineGraph() {
+    setRefining(true)
+    try {
+      const res = await api.refineKnowledgeGraph(workspaceId, {
+        project_id: filterProjectId || null,
+        use_llm: true,
+      })
+      onNotify({
+        type: 'success',
+        message: `AI 精炼完成：实体 ${res.before_entities} → ${res.after_entities}（合并 ${res.entities_merged}，去噪 ${res.noise_removed}，纠错类型 ${res.types_corrected}）`,
+      })
+      await fetchGraph({ refresh: true })
+    } catch (error) {
+      onNotify({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'AI 图谱精炼失败',
+      })
+    } finally {
+      setRefining(false)
     }
   }
 
@@ -1211,7 +1348,10 @@ export function KnowledgeGraphView({
       const centroids = centroidsRef.current
       const spread = spacingRef.current
       const nScale = nodeScaleRef.current
-      const fScale = fontScaleRef.current
+      const curTypo = typoRef.current
+      const kgTypo = curTypo.kg
+      const labelsOn = curTypo.masterVisible
+      const haloMode = curTypo.haloMode
       const eAlphaBase = edgeOpacityRef.current
       const density = labelDensityRef.current
       const activeComm = activeCommunityRef.current
@@ -1484,87 +1624,25 @@ export function KnowledgeGraphView({
           ctx.restore()
         }
 
-        // 6b. Priority-ordered, collision-free 3D node labels (zero overlapping text!)
-        const placed3DBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = []
-        const labelCandidates3D = [...nodes].sort((a, b) => {
-          const prio = (n: GraphSimNode) => {
-            if (n.id === selectedNodeIdRef.current || n.id === hoveredNodeIdRef.current) return 10000
-            if (hasEgoFocus && isNodeLit(n)) return 5000 + n.baseRadius * 20
-            return (n.tier === 'core' ? 400 : n.tier === 'semicore' ? 200 : 0) + n.baseRadius * 25 + n.sz * 0.25
+        // 6b. Unified 3D label collision registry: Cluster Titles -> Hub/Leaf Nodes -> Edge Relations
+        const placed3DBoxes: LabelBox[] = []
+        // Register foreground node discs lightly so labels avoid covering neighboring hubs
+        for (const node of nodes) {
+          if (node.screenR >= 7 && isNodeLit(node)) {
+            placed3DBoxes.push({
+              x0: node.sx - node.screenR * 0.72,
+              y0: node.sy - node.screenR * 0.72,
+              x1: node.sx + node.screenR * 0.72,
+              y1: node.sy + node.screenR * 0.72,
+            })
           }
-          return prio(b) - prio(a)
-        })
-
-        for (const node of labelCandidates3D) {
-          const lit = isNodeLit(node)
-          if (!lit) continue
-          const isSel = node.id === selectedNodeIdRef.current
-          const isHov = node.id === hoveredNodeIdRef.current
-          const depthNorm = Math.max(0.28, Math.min(1, (node.sz + 360) / 680))
-          const isImportant = node.tier === 'core' || node.baseRadius >= 11.2
-          const wantsLabel =
-            isSel ||
-            isHov ||
-            hasEgoFocus ||
-            (activeComm !== null && (density !== 'core' || isImportant)) ||
-            (density === 'all' && depthNorm > 0.32) ||
-            (density === 'balanced' && (isImportant || (depthNorm > 0.52 && node.computedDegree >= 2))) ||
-            (density === 'core' && isImportant)
-          if (!wantsLabel) continue
-
-          const labelLines = formatNodeLabelLines(node.name)
-          const fSize = (isSel || isHov ? 12.5 : isImportant ? 11.5 : 10.5) * fScale
-          ctx.save()
-          ctx.font = `${isSel || isHov || isImportant ? Math.max(600, fontWeightRef.current) : fontWeightRef.current} ${fSize.toFixed(1)}px ${fontCssRef.current}`
-          const maxW = Math.max(...labelLines.map((l) => ctx.measureText(l).width))
-          const lineH = fSize * 1.24
-          const boxH = labelLines.length * lineH + 6
-          const lyTop = node.sy + node.screenR + 6
-          const box = {
-            x0: node.sx - maxW * 0.5 - 6,
-            y0: lyTop - 3,
-            x1: node.sx + maxW * 0.5 + 6,
-            y1: lyTop + boxH + 2,
-          }
-          const forceDraw = isSel || isHov
-          if (!forceDraw) {
-            const collides = placed3DBoxes.some(
-              (b) => !(box.x1 < b.x0 || box.x0 > b.x1 || box.y1 < b.y0 || box.y0 > b.y1),
-            )
-            if (collides) {
-              ctx.restore()
-              continue
-            }
-          }
-          placed3DBoxes.push(box)
-
-          const color = colorForCommunity(node.commId)
-          const [r, g, b] = hexToRgb(color)
-          ctx.globalAlpha = forceDraw ? 1 : 0.62 + depthNorm * 0.36
-          if (isSel || isHov || hasEgoFocus) {
-            ctx.fillStyle = 'rgba(7, 12, 26, 0.86)'
-            ctx.strokeStyle = isSel ? 'rgba(253, 230, 138, 0.78)' : `rgba(${r}, ${g}, ${b}, 0.55)`
-            ctx.lineWidth = 0.9
-            drawRoundedRect(ctx, box.x0, lyTop - 2, maxW + 12, boxH, 8)
-            ctx.fill()
-            ctx.stroke()
-          }
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          labelLines.forEach((line, idx) => {
-            const ty = lyTop + 2 + lineH * (idx + 0.5)
-            ctx.lineWidth = 3
-            ctx.strokeStyle = 'rgba(5, 9, 20, 0.88)'
-            ctx.strokeText(line, node.sx, ty)
-            ctx.fillStyle = isSel ? '#fef3c7' : '#f1f5f9'
-            ctx.fillText(line, node.sx, ty)
-          })
-          ctx.restore()
         }
 
-        // 7. Floating 3D glass Louvain macro-community title badges (skip singleton clutter)
-        if (showHalos) {
+        // 7a. Floating 3D glass Louvain macro-community title badges (highest priority, never covered)
+        if (labelsOn && showHalos && kgTypo.cluster.visible) {
           const showAllClusters = projectedCentroids.length <= 3
+          const clusterFontPx = kgTypo.cluster.size
+          const badgeH = Math.max(14, clusterFontPx + 8)
           for (const item of projectedCentroids) {
             const { c, sx, sy, sz } = item
             if (sz < -320 || (!showAllClusters && c.size < 2)) continue
@@ -1572,25 +1650,167 @@ export function KnowledgeGraphView({
             if (dimComm) continue
             const badgeText = `${c.label.length > 13 ? `${c.label.slice(0, 12)}…` : c.label} · ${c.size}`
             ctx.save()
-            ctx.font = `600 10.5px ${fontCssRef.current}`
+            ctx.font = `${Math.max(600, fontWeightRef.current)} ${clusterFontPx.toFixed(1)}px ${fontCssRef.current}`
             const tw = ctx.measureText(badgeText).width
             const [r, g, b] = hexToRgb(c.color)
             const bx = sx - tw * 0.5 - 10
-            const by = sy - Math.min(72, c.r3 * 0.42) - 12
-            ctx.fillStyle = 'rgba(8, 14, 28, 0.76)'
-            ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.55)`
-            ctx.lineWidth = 1
-            drawRoundedRect(ctx, bx, by - 10, tw + 20, 20, 10)
-            ctx.fill()
-            ctx.stroke()
+            const by = sy - Math.min(72, c.r3 * 0.42) - badgeH * 0.5 - 4
+            const cBox: LabelBox = { x0: bx, y0: by - badgeH * 0.5, x1: bx + tw + 20, y1: by + badgeH * 0.5 }
+            placed3DBoxes.push(cBox)
+            if (haloMode !== 'none') {
+              ctx.fillStyle = 'rgba(8, 14, 28, 0.8)'
+              ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.58)`
+              ctx.lineWidth = 1
+              drawRoundedRect(ctx, cBox.x0, cBox.y0, tw + 20, badgeH, badgeH * 0.5)
+              ctx.fill()
+              ctx.stroke()
+            }
             ctx.fillStyle = c.color
             ctx.beginPath()
-            ctx.arc(bx + 8, by, 3, 0, Math.PI * 2)
+            ctx.arc(bx + 8, by, Math.min(3.2, clusterFontPx * 0.28), 0, Math.PI * 2)
             ctx.fill()
             ctx.fillStyle = '#e2e8f0'
             ctx.textAlign = 'left'
             ctx.textBaseline = 'middle'
             ctx.fillText(badgeText, bx + 15, by + 0.5)
+            ctx.restore()
+          }
+        }
+
+        // 7b. Priority-ordered, 4-slot collision-free 3D node labels (Hub vs Leaf independent control)
+        if (labelsOn && (kgTypo.hubNode.visible || kgTypo.leafNode.visible)) {
+          const labelCandidates3D = [...nodes].sort((a, b) => {
+            const prio = (n: GraphSimNode) => {
+              if (n.id === selectedNodeIdRef.current || n.id === hoveredNodeIdRef.current) return 10000
+              if (hasEgoFocus && isNodeLit(n)) return 5000 + n.baseRadius * 20
+              return (n.tier === 'core' ? 400 : n.tier === 'semicore' ? 200 : 0) + n.baseRadius * 25 + n.sz * 0.25
+            }
+            return prio(b) - prio(a)
+          })
+
+          for (const node of labelCandidates3D) {
+            const lit = isNodeLit(node)
+            if (!lit) continue
+            const isSel = node.id === selectedNodeIdRef.current
+            const isHov = node.id === hoveredNodeIdRef.current
+            const depthNorm = Math.max(0.28, Math.min(1, (node.sz + 360) / 680))
+            const isHub = isSel || isHov || node.tier === 'core' || node.baseRadius >= 11.2
+            const layerStyle = isHub ? kgTypo.hubNode : kgTypo.leafNode
+            if (!layerStyle.visible) continue
+
+            const wantsLabel =
+              isSel ||
+              isHov ||
+              hasEgoFocus ||
+              (activeComm !== null && (density !== 'core' || isHub)) ||
+              (density === 'all' && depthNorm > 0.3) ||
+              (density === 'balanced' && (isHub || (depthNorm > 0.48 && node.computedDegree >= 2))) ||
+              (density === 'core' && isHub)
+            if (!wantsLabel) continue
+
+            const labelLines = formatNodeLabelLines(node.name)
+            const fSize = layerStyle.size + (isSel || isHov ? 1 : 0)
+            ctx.save()
+            ctx.font = `${isSel || isHov || isHub ? Math.max(600, fontWeightRef.current) : fontWeightRef.current} ${fSize.toFixed(1)}px ${fontCssRef.current}`
+            const maxW = Math.max(...labelLines.map((l) => ctx.measureText(l).width))
+            const lineH = fSize * 1.22
+            const boxW = maxW + (haloMode === 'pill' || isSel || isHov ? 10 : 4)
+            const boxH = labelLines.length * lineH + (haloMode === 'pill' || isSel || isHov ? 5 : 2)
+            const forceDraw = isSel || isHov
+            const spot = findNodeLabelPlacement(node.sx, node.sy, node.screenR, boxW, boxH, placed3DBoxes, forceDraw)
+            if (!spot) {
+              ctx.restore()
+              continue
+            }
+            placed3DBoxes.push(spot.box)
+
+            const color = colorForCommunity(node.commId)
+            const [r, g, b] = hexToRgb(color)
+            ctx.globalAlpha = forceDraw ? 1 : 0.68 + depthNorm * 0.32
+            if (haloMode === 'pill' || isSel || isHov || hasEgoFocus) {
+              ctx.fillStyle = 'rgba(7, 12, 26, 0.86)'
+              ctx.strokeStyle = isSel ? 'rgba(253, 230, 138, 0.8)' : `rgba(${r}, ${g}, ${b}, 0.55)`
+              ctx.lineWidth = 0.9
+              drawRoundedRect(ctx, spot.box.x0, spot.box.y0, boxW, boxH, Math.min(8, boxH * 0.4))
+              ctx.fill()
+              ctx.stroke()
+            }
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            const padTop = (boxH - labelLines.length * lineH) * 0.5
+            labelLines.forEach((line, idx) => {
+              const ty = spot.topY + padTop + lineH * (idx + 0.5)
+              if (haloMode !== 'none') {
+                ctx.lineWidth = Math.max(1.8, fSize * 0.26)
+                ctx.strokeStyle = 'rgba(5, 9, 20, 0.9)'
+                ctx.strokeText(line, spot.anchorX, ty)
+              }
+              ctx.fillStyle = isSel ? '#fef3c7' : '#f1f5f9'
+              ctx.fillText(line, spot.anchorX, ty)
+            })
+            ctx.restore()
+          }
+        }
+
+        // 7c. Collision-free 3D edge relation labels
+        if (labelsOn && kgTypo.edge.visible && kgTypo.edgeMode !== 'off') {
+          const edgeFontPx = kgTypo.edge.size
+          const ranked3DEdges = [...edges].sort((a, b) => {
+            const p = (e: GraphSimEdge) =>
+              (e.id === selectedEdgeIdRef.current || e.id === hoveredEdgeIdRef.current ? 10000 : 0) +
+              (e.weight || 1) * 10
+            return p(b) - p(a)
+          })
+          for (const edge of ranked3DEdges) {
+            const src = nMap.get(edge.source_entity_id)
+            const tgt = nMap.get(edge.target_entity_id)
+            if (!src || !tgt) continue
+            const lit = isEdgeLit(edge, src, tgt)
+            const isSel = edge.id === selectedEdgeIdRef.current
+            const isHov = edge.id === hoveredEdgeIdRef.current
+            const showEdge =
+              isSel ||
+              isHov ||
+              (kgTypo.edgeMode === 'always' && (!hasAnyFocus || lit)) ||
+              (kgTypo.edgeMode === 'auto' && hasEgoFocus && lit)
+            if (!showEdge) continue
+
+            const { cx, cy } = computeQuadraticControl(src.sx, src.sy, tgt.sx, tgt.sy, edge.curveOffset)
+            const rel = edge.relation_type.length > 10 ? `${edge.relation_type.slice(0, 9)}…` : edge.relation_type
+            ctx.save()
+            ctx.font = `${Math.max(500, fontWeightRef.current)} ${edgeFontPx.toFixed(1)}px ${fontCssRef.current}`
+            const rw = ctx.measureText(rel).width
+            const bw = rw + 8
+            const bh = Math.max(10, edgeFontPx + 5)
+            const spot = findEdgeLabelPlacement(
+              src.sx,
+              src.sy,
+              cx,
+              cy,
+              tgt.sx,
+              tgt.sy,
+              bw,
+              bh,
+              placed3DBoxes,
+              isSel || isHov,
+            )
+            if (!spot) {
+              ctx.restore()
+              continue
+            }
+            placed3DBoxes.push(spot.box)
+            if (haloMode !== 'none') {
+              ctx.fillStyle = 'rgba(7, 12, 26, 0.86)'
+              ctx.strokeStyle = isSel || isHov ? 'rgba(253, 230, 138, 0.7)' : 'rgba(148, 163, 184, 0.32)'
+              ctx.lineWidth = 0.75
+              drawRoundedRect(ctx, spot.box.x0, spot.box.y0, bw, bh, bh * 0.45)
+              ctx.fill()
+              ctx.stroke()
+            }
+            ctx.fillStyle = isSel || isHov ? '#fde68a' : '#cbd5e1'
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(rel, spot.x, spot.y + 0.5)
             ctx.restore()
           }
         }
@@ -1755,23 +1975,6 @@ export function KnowledgeGraphView({
             ctx.setLineDash([6 / cam.k, 5 / cam.k])
             ctx.stroke()
             ctx.setLineDash([])
-
-            if (!dimComm) {
-              const title = `${c.label} · ${c.size}`
-              ctx.font = `700 ${Math.max(10.5, 11.5 / Math.sqrt(cam.k))}px ${fontCssRef.current}`
-              const tw = ctx.measureText(title).width
-              const by = c.y2 - c.r2 - 14
-              ctx.fillStyle = isDark ? 'rgba(13, 19, 34, 0.9)' : 'rgba(255, 255, 255, 0.94)'
-              ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.48)`
-              ctx.lineWidth = 1 / cam.k
-              drawRoundedRect(ctx, c.x2 - tw * 0.5 - 10, by - 10, tw + 20, 20, 10)
-              ctx.fill()
-              ctx.stroke()
-              ctx.fillStyle = c.color
-              ctx.textAlign = 'center'
-              ctx.textBaseline = 'middle'
-              ctx.fillText(title, c.x2, by + 0.5)
-            }
           }
         }
 
@@ -1835,24 +2038,6 @@ export function KnowledgeGraphView({
           ctx.lineTo(tipX - Math.cos(endAngle + 0.42) * aSize, tipY - Math.sin(endAngle + 0.42) * aSize)
           ctx.closePath()
           ctx.fill()
-
-          if (isSel || isHov || (hasEgoFocus && lit) || cam.k >= 1.35) {
-            const midX = 0.25 * src.x + 0.5 * cx + 0.25 * tgt.x
-            const midY = 0.25 * src.y + 0.5 * cy + 0.25 * tgt.y
-            const rel = edge.relation_type.length > 10 ? `${edge.relation_type.slice(0, 9)}…` : edge.relation_type
-            ctx.font = `600 9.5px ${fontCssRef.current}`
-            const rw = ctx.measureText(rel).width
-            ctx.fillStyle = isDark ? 'rgba(10, 16, 30, 0.88)' : 'rgba(255, 255, 255, 0.94)'
-            ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.16)' : 'rgba(18,22,34,0.12)'
-            ctx.lineWidth = 0.8
-            drawRoundedRect(ctx, midX - rw * 0.5 - 5, midY - 7.5, rw + 10, 15, 7)
-            ctx.fill()
-            ctx.stroke()
-            ctx.fillStyle = isDark ? '#cbd5e1' : '#475569'
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'middle'
-            ctx.fillText(rel, midX, midY + 0.5)
-          }
           ctx.restore()
         }
 
@@ -1912,82 +2097,204 @@ export function KnowledgeGraphView({
           ctx.restore()
         }
 
-        // 2D Priority-ordered, collision-free labels in world space (comfortable readable typography at every zoom)
-        const placed2DBoxes: Array<{ x0: number; y0: number; x1: number; y1: number }> = []
-        const labelCandidates2D = [...nodes].sort((a, b) => {
-          const prio = (n: GraphSimNode) => {
-            if (n.id === selectedNodeIdRef.current || n.id === hoveredNodeIdRef.current) return 10000
-            if (hasEgoFocus && isNodeLit(n)) return 5000 + n.baseRadius * 20
-            return (n.tier === 'core' ? 400 : n.tier === 'semicore' ? 200 : 0) + n.baseRadius * 25
+        // 2D Unified Priority Label Pass: Cluster Titles -> Hub/Leaf Nodes -> Edge Relations (Zero Overlap!)
+        const placed2DBoxes: LabelBox[] = []
+        const zoomInvScale = 1 / Math.pow(Math.max(0.45, cam.k), 0.38)
+        for (const node of nodes) {
+          if (!hasAnyFocus || isNodeLit(node)) {
+            const r = node.baseRadius * nScale * 0.72
+            placed2DBoxes.push({ x0: node.x - r, y0: node.y - r, x1: node.x + r, y1: node.y + r })
           }
-          return prio(b) - prio(a)
-        })
+        }
 
-        for (const node of labelCandidates2D) {
-          const lit = isNodeLit(node)
-          if (hasAnyFocus && !lit) continue
-          const isSel = node.id === selectedNodeIdRef.current
-          const isHov = node.id === hoveredNodeIdRef.current
-          const isImportant = node.tier === 'core' || node.baseRadius >= 11.2
-          const wantsLabel =
-            isSel ||
-            isHov ||
-            (hasEgoFocus && lit) ||
-            density === 'all' ||
-            (density === 'balanced' && (cam.k >= 0.55 || isImportant)) ||
-            (density === 'core' && isImportant)
-          if (!wantsLabel) continue
-
-          const rad = node.baseRadius * nScale
-          const labelLines = formatNodeLabelLines(node.name)
-          const rawFSize = (isSel || isHov ? 12.5 : isImportant ? 11.5 : 10.5) * fScale
-          const fSize = Math.min(15, Math.max(9.5, rawFSize / Math.pow(Math.max(0.45, cam.k), 0.42)))
-          ctx.save()
-          ctx.font = `${isSel || isHov || isImportant ? Math.max(700, fontWeightRef.current) : Math.max(500, fontWeightRef.current)} ${fSize.toFixed(1)}px ${fontCssRef.current}`
-          const maxW = Math.max(...labelLines.map((l) => ctx.measureText(l).width))
-          const lineH = fSize * 1.24
-          const boxH = labelLines.length * lineH + 5
-          const lyTop = node.y + rad + 6
-          const box = {
-            x0: node.x - maxW * 0.5 - 6,
-            y0: lyTop - 3,
-            x1: node.x + maxW * 0.5 + 6,
-            y1: lyTop + boxH + 2,
+        // 2D-A: Louvain Cluster Title Badges (rendered ABOVE edges/nodes & protected in placed2DBoxes)
+        if (labelsOn && showHalos && layout2DRef.current === 'louvain' && kgTypo.cluster.visible) {
+          const showAllClusters = centroids.length <= 3
+          const clusterFontPx = kgTypo.cluster.size * zoomInvScale
+          const padH = Math.max(11, clusterFontPx + 7)
+          for (const c of centroids) {
+            if (!showAllClusters && c.size < 2) continue
+            const dimComm = activeComm !== null && activeComm !== c.id
+            if (dimComm) continue
+            const [r, g, b] = hexToRgb(c.color)
+            const title = `${c.label} · ${c.size}`
+            ctx.save()
+            ctx.font = `${Math.max(600, fontWeightRef.current)} ${clusterFontPx.toFixed(1)}px ${fontCssRef.current}`
+            const tw = ctx.measureText(title).width
+            const bw = tw + Math.max(12, clusterFontPx * 1.4)
+            const by = c.y2 - c.r2 - padH * 0.5 - 5
+            const cBox: LabelBox = {
+              x0: c.x2 - bw * 0.5,
+              y0: by - padH * 0.5,
+              x1: c.x2 + bw * 0.5,
+              y1: by + padH * 0.5,
+            }
+            placed2DBoxes.push(cBox)
+            if (haloMode !== 'none') {
+              ctx.fillStyle = isDark ? 'rgba(13, 19, 34, 0.92)' : 'rgba(255, 255, 255, 0.96)'
+              ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.52)`
+              ctx.lineWidth = 1 / cam.k
+              drawRoundedRect(ctx, cBox.x0, cBox.y0, bw, padH, padH * 0.5)
+              ctx.fill()
+              ctx.stroke()
+            }
+            ctx.fillStyle = c.color
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(title, c.x2, by + 0.5)
+            ctx.restore()
           }
-          const forceDraw = isSel || isHov
-          if (!forceDraw) {
-            const collides = placed2DBoxes.some(
-              (b) => !(box.x1 < b.x0 || box.x0 > b.x1 || box.y1 < b.y0 || box.y0 > b.y1),
-            )
-            if (collides) {
+        }
+
+        // 2D-B: Priority-ordered, 4-slot collision-free Hub/Leaf node labels
+        if (labelsOn && (kgTypo.hubNode.visible || kgTypo.leafNode.visible)) {
+          const labelCandidates2D = [...nodes].sort((a, b) => {
+            const prio = (n: GraphSimNode) => {
+              if (n.id === selectedNodeIdRef.current || n.id === hoveredNodeIdRef.current) return 10000
+              if (hasEgoFocus && isNodeLit(n)) return 5000 + n.baseRadius * 20
+              return (n.tier === 'core' ? 400 : n.tier === 'semicore' ? 200 : 0) + n.baseRadius * 25
+            }
+            return prio(b) - prio(a)
+          })
+
+          for (const node of labelCandidates2D) {
+            const lit = isNodeLit(node)
+            if (hasAnyFocus && !lit) continue
+            const isSel = node.id === selectedNodeIdRef.current
+            const isHov = node.id === hoveredNodeIdRef.current
+            const isHub = isSel || isHov || node.tier === 'core' || node.baseRadius >= 11.2
+            const layerStyle = isHub ? kgTypo.hubNode : kgTypo.leafNode
+            if (!layerStyle.visible) continue
+
+            const wantsLabel =
+              isSel ||
+              isHov ||
+              (hasEgoFocus && lit) ||
+              density === 'all' ||
+              (density === 'balanced' && (cam.k >= 0.45 || isHub)) ||
+              (density === 'core' && isHub)
+            if (!wantsLabel) continue
+
+            const rad = node.baseRadius * nScale
+            const labelLines = formatNodeLabelLines(node.name)
+            const fSize = Math.max(3.8, (layerStyle.size + (isSel || isHov ? 1 : 0)) * zoomInvScale)
+            ctx.save()
+            ctx.font = `${isSel || isHov || isHub ? Math.max(600, fontWeightRef.current) : fontWeightRef.current} ${fSize.toFixed(1)}px ${fontCssRef.current}`
+            const maxW = Math.max(...labelLines.map((l) => ctx.measureText(l).width))
+            const lineH = fSize * 1.22
+            const showPill = haloMode === 'pill' || isSel || isHov || (hasEgoFocus && lit)
+            const boxW = maxW + (showPill ? Math.max(8, fSize * 0.9) : 3)
+            const boxH = labelLines.length * lineH + (showPill ? Math.max(4, fSize * 0.45) : 2)
+            const forceDraw = isSel || isHov
+            const spot = findNodeLabelPlacement(node.x, node.y, rad, boxW, boxH, placed2DBoxes, forceDraw)
+            if (!spot) {
               ctx.restore()
               continue
             }
-          }
-          placed2DBoxes.push(box)
+            placed2DBoxes.push(spot.box)
 
-          const color = colorForCommunity(node.commId)
-          const [r, g, b] = hexToRgb(color)
-          ctx.globalAlpha = hasAnyFocus ? (lit ? 1 : 0.14) : 0.96
-          if (isSel || isHov || (hasEgoFocus && lit)) {
-            ctx.fillStyle = isDark ? 'rgba(10,16,30,0.88)' : 'rgba(255,255,255,0.95)'
-            ctx.strokeStyle = `rgba(${r},${g},${b},0.48)`
-            ctx.lineWidth = 0.85 / Math.sqrt(Math.max(0.5, cam.k))
-            drawRoundedRect(ctx, box.x0, lyTop - 2, maxW + 12, boxH, 8)
-            ctx.fill()
-            ctx.stroke()
+            const color = colorForCommunity(node.commId)
+            const [r, g, b] = hexToRgb(color)
+            ctx.globalAlpha = hasAnyFocus ? (lit ? 1 : 0.14) : 0.96
+            if (showPill) {
+              ctx.fillStyle = isDark ? 'rgba(10,16,30,0.9)' : 'rgba(255,255,255,0.96)'
+              ctx.strokeStyle = `rgba(${r},${g},${b},0.48)`
+              ctx.lineWidth = 0.85 / Math.sqrt(Math.max(0.5, cam.k))
+              drawRoundedRect(ctx, spot.box.x0, spot.box.y0, boxW, boxH, Math.min(7, boxH * 0.38))
+              ctx.fill()
+              ctx.stroke()
+            }
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            const padTop = (boxH - labelLines.length * lineH) * 0.5
+            labelLines.forEach((line, idx) => {
+              const ty = spot.topY + padTop + lineH * (idx + 0.5)
+              if (haloMode !== 'none') {
+                ctx.lineWidth = Math.max(1.4, (fSize * 0.26) / Math.sqrt(Math.max(0.6, cam.k)))
+                ctx.strokeStyle = isDark ? 'rgba(8, 13, 26, 0.92)' : 'rgba(250, 249, 246, 0.96)'
+                ctx.strokeText(line, spot.anchorX, ty)
+              }
+              ctx.fillStyle = isDark ? '#f1f5f9' : '#1b2130'
+              ctx.fillText(line, spot.anchorX, ty)
+            })
+            ctx.restore()
           }
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          labelLines.forEach((line, idx) => {
-            const ty = lyTop + 2 + lineH * (idx + 0.5)
-            ctx.lineWidth = 3 / Math.sqrt(Math.max(0.5, cam.k))
-            ctx.strokeStyle = isDark ? 'rgba(8, 13, 26, 0.9)' : 'rgba(250, 249, 246, 0.94)'
-            ctx.strokeText(line, node.x, ty)
-            ctx.fillStyle = isDark ? '#f1f5f9' : '#1b2130'
-            ctx.fillText(line, node.x, ty)
+        }
+
+        // 2D-C: Collision-free Edge Relation Labels (5-slot Bezier placement, never collides or piles up!)
+        if (labelsOn && kgTypo.edge.visible && kgTypo.edgeMode !== 'off') {
+          const edgeFontPx = Math.max(3.8, kgTypo.edge.size * zoomInvScale)
+          const ranked2DEdges = [...edges].sort((a, b) => {
+            const p = (e: GraphSimEdge) =>
+              (e.id === selectedEdgeIdRef.current || e.id === hoveredEdgeIdRef.current ? 10000 : 0) +
+              (e.relation_type === '跨语言语义桥接' ? -2 : 4) +
+              (e.weight || 1) * 10
+            return p(b) - p(a)
           })
-          ctx.restore()
+          for (const edge of ranked2DEdges) {
+            const src = nMap.get(edge.source_entity_id)
+            const tgt = nMap.get(edge.target_entity_id)
+            if (!src || !tgt) continue
+            const lit = isEdgeLit(edge, src, tgt)
+            const isSel = edge.id === selectedEdgeIdRef.current
+            const isHov = edge.id === hoveredEdgeIdRef.current
+            const showEdge =
+              isSel ||
+              isHov ||
+              (kgTypo.edgeMode === 'always' && (!hasAnyFocus || lit)) ||
+              (kgTypo.edgeMode === 'auto' && ((hasEgoFocus && lit) || (!hasAnyFocus && cam.k >= 1.45)))
+            if (!showEdge) continue
+
+            const { cx, cy } = computeQuadraticControl(src.x, src.y, tgt.x, tgt.y, edge.curveOffset)
+            const rel = edge.relation_type.length > 10 ? `${edge.relation_type.slice(0, 9)}…` : edge.relation_type
+            ctx.save()
+            ctx.font = `${Math.max(500, fontWeightRef.current)} ${edgeFontPx.toFixed(1)}px ${fontCssRef.current}`
+            const rw = ctx.measureText(rel).width
+            const bw = rw + Math.max(6, edgeFontPx * 0.9)
+            const bh = Math.max(8, edgeFontPx + 4.5)
+            const spot = findEdgeLabelPlacement(
+              src.x,
+              src.y,
+              cx,
+              cy,
+              tgt.x,
+              tgt.y,
+              bw,
+              bh,
+              placed2DBoxes,
+              isSel || isHov,
+            )
+            if (!spot) {
+              ctx.restore()
+              continue
+            }
+            placed2DBoxes.push(spot.box)
+            if (haloMode !== 'none') {
+              ctx.fillStyle = isDark ? 'rgba(10, 16, 30, 0.9)' : 'rgba(255, 255, 255, 0.95)'
+              ctx.strokeStyle = isSel || isHov
+                ? isDark
+                  ? 'rgba(240, 196, 114, 0.78)'
+                  : 'rgba(180, 123, 43, 0.65)'
+                : isDark
+                  ? 'rgba(255,255,255,0.16)'
+                  : 'rgba(18,22,34,0.14)'
+              ctx.lineWidth = 0.8 / Math.sqrt(Math.max(0.5, cam.k))
+              drawRoundedRect(ctx, spot.box.x0, spot.box.y0, bw, bh, bh * 0.45)
+              ctx.fill()
+              ctx.stroke()
+            }
+            ctx.fillStyle = isSel || isHov
+              ? isDark
+                ? '#fde68a'
+                : '#9a651d'
+              : isDark
+                ? '#cbd5e1'
+                : '#475569'
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(rel, spot.x, spot.y + 0.5)
+            ctx.restore()
+          }
         }
 
         ctx.restore()
@@ -2302,10 +2609,89 @@ export function KnowledgeGraphView({
       lines.push(
         `<circle cx="${n.sx.toFixed(1)}" cy="${n.sy.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" stroke="${bg}" stroke-width="1.2"/>`,
       )
-      if (r >= 6 || n.baseRadius >= 11) {
-        lines.push(
-          `<text x="${n.sx.toFixed(1)}" y="${(n.sy + r + 12).toFixed(1)}" text-anchor="middle" font-family="${escapeXml(fontSvg)}" font-size="${typo.fontSize.toFixed(1)}" font-weight="${weightNum}" fill="${textColor}">${escapeXml(n.name)}</text>`,
-        )
+    }
+    lines.push(`</g><g font-family="${escapeXml(fontSvg)}">`)
+
+    if (typo.masterVisible) {
+      const svgPlaced: LabelBox[] = nodes.map((n) => ({
+        x0: n.sx - n.screenR * 0.7,
+        y0: n.sy - n.screenR * 0.7,
+        x1: n.sx + n.screenR * 0.7,
+        y1: n.sy + n.screenR * 0.7,
+      }))
+      const estW = (txt: string, sz: number) =>
+        [...txt].reduce((s, ch) => s + (/[\u4e00-\u9fff]/.test(ch) ? 1 : 0.6), 0) * sz
+
+      // Cluster titles in SVG
+      if (showClusterHalos && typo.kg.cluster.visible && viewMode === '2d' && layout2D === 'louvain') {
+        const cam = cam2DRef.current
+        const cs = typo.kg.cluster.size
+        for (const c of centroidsRef.current) {
+          if (centroidsRef.current.length > 3 && c.size < 2) continue
+          const sx = c.x2 * cam.k + cam.x
+          const sy = (c.y2 - c.r2) * cam.k + cam.y - cs - 4
+          const title = `${c.label} · ${c.size}`
+          const tw = estW(title, cs) + 14
+          const th = cs + 8
+          svgPlaced.push({ x0: sx - tw * 0.5, y0: sy - th * 0.5, x1: sx + tw * 0.5, y1: sy + th * 0.5 })
+          if (typo.haloMode !== 'none') {
+            lines.push(
+              `<rect x="${(sx - tw * 0.5).toFixed(1)}" y="${(sy - th * 0.5).toFixed(1)}" width="${tw.toFixed(1)}" height="${th.toFixed(1)}" rx="${(th * 0.5).toFixed(1)}" fill="${bg}" fill-opacity="0.92" stroke="${c.color}" stroke-opacity="0.55" stroke-width="1"/>`,
+            )
+          }
+          lines.push(
+            `<text x="${sx.toFixed(1)}" y="${sy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${cs.toFixed(1)}" font-weight="${Math.max(600, weightNum)}" fill="${c.color}">${escapeXml(title)}</text>`,
+          )
+        }
+      }
+
+      // Node labels (Hub vs Leaf) in SVG
+      if (typo.kg.hubNode.visible || typo.kg.leafNode.visible) {
+        const sortedSvgNodes = [...nodes].sort((a, b) => b.baseRadius - a.baseRadius)
+        for (const n of sortedSvgNodes) {
+          const isHub = n.tier === 'core' || n.baseRadius >= 11.2
+          const layer = isHub ? typo.kg.hubNode : typo.kg.leafNode
+          if (!layer.visible) continue
+          if (labelDensity === 'core' && !isHub) continue
+          const r = Math.max(3.5, n.screenR)
+          const bw = estW(n.name, layer.size) + 6
+          const bh = layer.size + 4
+          const spot = findNodeLabelPlacement(n.sx, n.sy, r, bw, bh, svgPlaced, false)
+          if (!spot) continue
+          svgPlaced.push(spot.box)
+          const haloAttr =
+            typo.haloMode !== 'none'
+              ? ` paint-order="stroke" stroke="${bg}" stroke-width="${Math.max(1.5, layer.size * 0.25).toFixed(1)}"`
+              : ''
+          lines.push(
+            `<text x="${spot.anchorX.toFixed(1)}" y="${(spot.topY + bh * 0.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${layer.size.toFixed(1)}" font-weight="${isHub ? Math.max(600, weightNum) : weightNum}" fill="${textColor}"${haloAttr}>${escapeXml(n.name)}</text>`,
+          )
+        }
+      }
+
+      // Edge labels in SVG
+      if (typo.kg.edge.visible && typo.kg.edgeMode === 'always') {
+        const es = typo.kg.edge.size
+        for (const edge of edges) {
+          const src = nMap.get(edge.source_entity_id)
+          const tgt = nMap.get(edge.target_entity_id)
+          if (!src || !tgt) continue
+          const { cx, cy } = computeQuadraticControl(src.sx, src.sy, tgt.sx, tgt.sy, edge.curveOffset)
+          const rel = edge.relation_type.length > 10 ? `${edge.relation_type.slice(0, 9)}…` : edge.relation_type
+          const bw = estW(rel, es) + 8
+          const bh = es + 5
+          const spot = findEdgeLabelPlacement(src.sx, src.sy, cx, cy, tgt.sx, tgt.sy, bw, bh, svgPlaced, false)
+          if (!spot) continue
+          svgPlaced.push(spot.box)
+          if (typo.haloMode !== 'none') {
+            lines.push(
+              `<rect x="${spot.box.x0.toFixed(1)}" y="${spot.box.y0.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(bh * 0.45).toFixed(1)}" fill="${bg}" fill-opacity="0.92" stroke="#94a3b8" stroke-opacity="0.35" stroke-width="0.7"/>`,
+            )
+          }
+          lines.push(
+            `<text x="${spot.x.toFixed(1)}" y="${spot.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${es.toFixed(1)}" font-weight="${weightNum}" fill="${textColor}" fill-opacity="0.82">${escapeXml(rel)}</text>`,
+          )
+        }
       }
     }
     lines.push(`</g></svg>`)
@@ -2386,6 +2772,36 @@ export function KnowledgeGraphView({
           loading={loading}
           onRefresh={() => void fetchGraph({ refresh: true })}
           refreshLabel="更新图谱"
+        />
+
+        {graphData && typeof graphData.stats.total_docs === 'number' && graphData.stats.total_docs > 0 && (
+          <div
+            style={{
+              fontSize: '12px',
+              padding: '6px 10px',
+              borderRadius: '6px',
+              marginTop: '6px',
+              background:
+                (graphData.stats.uncovered_docs ?? 0) > 0
+                  ? 'rgba(245, 158, 11, 0.12)'
+                  : 'rgba(16, 185, 129, 0.10)',
+              color: (graphData.stats.uncovered_docs ?? 0) > 0 ? '#b45309' : '#047857',
+            }}
+          >
+            文献入图覆盖：{graphData.stats.doc_coverage} / {graphData.stats.total_docs} 篇
+            {(graphData.stats.uncovered_docs ?? 0) > 0
+              ? `（尚有 ${graphData.stats.uncovered_docs} 篇未抽取，请点击构建图谱增量补齐）`
+              : '（已全量覆盖）'}
+          </div>
+        )}
+
+        <GraphInsightPanel
+          workspaceId={workspaceId}
+          viewType="kg"
+          projectId={filterProjectId}
+          excludeDocIds={excludeDocIds}
+          disabled={!nodeCount}
+          onNotify={onNotify}
         />
 
         {/* Search Input + Core Node Density Slider */}
@@ -2536,6 +2952,16 @@ export function KnowledgeGraphView({
             </div>
           </section>
 
+          {/* Dedicated Hierarchical Typography & Layer Visibility Panel */}
+          <VizTypographyPanel
+            scope="kg"
+            prefs={typo}
+            onUpdate={updateTypo}
+            onScaleBase={scaleBaseSize}
+            onReset={resetTypo}
+            defaultOpen={true}
+          />
+
           {/* Collapsible Visual & Layout Tuning */}
           <section className="kg-side-block">
             <button
@@ -2609,47 +3035,6 @@ export function KnowledgeGraphView({
                     value={nodeScale}
                     onChange={(e) => setNodeScale(Number(e.target.value))}
                   />
-                </label>
-
-                <label className="chord-field">
-                  <span>标签字体（全库可视化同步）</span>
-                  <select
-                    value={typo.fontFamily}
-                    onChange={(e) => updateTypo({ fontFamily: e.target.value as VizFontFamilyKey })}
-                  >
-                    {(Object.keys(VIZ_FONT_FAMILIES) as VizFontFamilyKey[]).map((fk) => (
-                      <option key={fk} value={fk}>
-                        {VIZ_FONT_FAMILIES[fk].label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="kg-slider-row">
-                  <div>
-                    <span>标签字号</span>
-                    <b>{typo.fontSize.toFixed(1)} px</b>
-                  </div>
-                  <input
-                    type="range"
-                    min={8.5}
-                    max={17}
-                    step={0.5}
-                    value={typo.fontSize}
-                    onChange={(e) => updateTypo({ fontSize: Number(e.target.value) })}
-                  />
-                </label>
-
-                <label className="chord-field">
-                  <span>字体粗细</span>
-                  <select
-                    value={typo.fontWeight}
-                    onChange={(e) => updateTypo({ fontWeight: e.target.value as VizFontWeightKey })}
-                  >
-                    <option value="normal">常规 (400)</option>
-                    <option value="medium">适中 (500 · 推荐)</option>
-                    <option value="bold">加粗 (700 · 印刷醒目)</option>
-                  </select>
                 </label>
 
                 <label className="kg-slider-row">
@@ -2752,7 +3137,17 @@ export function KnowledgeGraphView({
               <button
                 type="button"
                 className="secondary-button"
-                disabled={isBuilding || documents.length === 0}
+                disabled={isBuilding || refining || documents.length === 0}
+                onClick={() => void handleRefineGraph()}
+                title="基于跨语种向量聚类与 LLM 裁决合并同义实体、清除噪音节点并归并冗余关系"
+              >
+                {refining ? <LoaderCircle size={12} className="spin" /> : <Sparkles size={12} />}
+                AI 消歧精炼
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={isBuilding || refining || documents.length === 0}
                 onClick={() => void handleBuildGraph(true)}
                 title="清空并重新抽取全部文献实体关系"
               >

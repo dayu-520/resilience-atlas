@@ -448,7 +448,7 @@ async def ensure_document_markdown(
     document.page_count = converted.page_count
     from ..services.markdown_converter import _is_valid_title_candidate
 
-    if not _is_valid_title_candidate(document.title):
+    if not _is_valid_title_candidate(document.title) and _is_valid_title_candidate(converted.title):
         document.title = converted.title[:240]
     if not document.abstract and converted.abstract:
         document.abstract = converted.abstract

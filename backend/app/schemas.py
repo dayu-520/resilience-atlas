@@ -420,6 +420,8 @@ class KGStatsOut(BaseModel):
     relation_count: int = 0
     type_counts: dict[str, int] = Field(default_factory=dict)
     doc_coverage: int = 0
+    total_docs: int = 0
+    uncovered_docs: int = 0
     community_count: int = 0
     modularity_q: float = 0.0
     density: float = 0.0
@@ -528,6 +530,7 @@ class TopicChordTopicOut(BaseModel):
     code: str  # "(a)", "(b)", "(c)" ...
     label: str
     llr_label: str = ""
+    summary: str = ""
     doc_count: int = 0
     chunk_count: int = 0
     share: float = 0.0
@@ -542,7 +545,7 @@ class TopicChordTopicOut(BaseModel):
 
 
 class TopicChordMetaOut(BaseModel):
-    method: str = "lda"  # "lda" | "louvain"
+    method: str = "lda"  # "lda" | "louvain" | "semantic"
     topic_count: int = 0
     total_docs: int = 0
     total_chunks: int = 0
@@ -579,7 +582,74 @@ class TopicChordPolishResponse(BaseModel):
 
 class KGBuildRequest(BaseModel):
     doc_id: uuid.UUID | None = None
+    project_id: uuid.UUID | None = None
     force: bool = False
+    auto_refine: bool = True
+
+
+class KGRefineRequest(BaseModel):
+    project_id: uuid.UUID | None = None
+    use_llm: bool = True
+    similarity_threshold: float = Field(default=0.87, ge=0.75, le=0.98)
+
+
+class KGRefineResultOut(BaseModel):
+    workspace_id: uuid.UUID
+    project_id: uuid.UUID | None = None
+    before_entities: int = 0
+    after_entities: int = 0
+    merged_clusters: int = 0
+    entities_merged: int = 0
+    noise_removed: int = 0
+    types_corrected: int = 0
+    relations_before: int = 0
+    relations_after: int = 0
+    used_llm: bool = False
+    sample_merges: list[dict[str, Any]] = Field(default_factory=list)
+    sample_removed: list[str] = Field(default_factory=list)
+
+
+class GraphCommunityProfileOut(BaseModel):
+    community_id: int
+    label: str
+    core_focus: str
+    key_terms: list[str] = Field(default_factory=list)
+    doc_count: int = 0
+    node_count: int = 0
+
+
+class GraphBridgeConceptOut(BaseModel):
+    name: str
+    betweenness: float = 0.0
+    connected_communities: list[str] = Field(default_factory=list)
+    role_explanation: str = ""
+
+
+class GraphResearchGapOut(BaseModel):
+    community_a: str
+    community_b: str
+    cross_edges: int = 0
+    gap_description: str = ""
+    opportunity: str = ""
+
+
+class GraphInsightRequest(BaseModel):
+    view_type: Literal["kg", "cooccurrence", "topic_chord"] = "kg"
+    project_id: uuid.UUID | None = None
+    exclude_doc_ids: list[str] | None = None
+    method: str = "semantic"
+    num_topics: int = 4
+    refresh: bool = False
+
+
+class GraphInsightOut(BaseModel):
+    view_type: Literal["kg", "cooccurrence", "topic_chord"]
+    overview: str = ""
+    community_profiles: list[GraphCommunityProfileOut] = Field(default_factory=list)
+    bridge_concepts: list[GraphBridgeConceptOut] = Field(default_factory=list)
+    research_gaps: list[GraphResearchGapOut] = Field(default_factory=list)
+    used_llm: bool = False
+    generated_at: datetime | None = None
 
 
 class KGBuildStatusOut(BaseModel):

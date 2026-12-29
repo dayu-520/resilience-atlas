@@ -19,10 +19,8 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import {
-  VIZ_FONT_FAMILIES,
   useVizTypography,
-  type VizFontFamilyKey,
-  type VizFontWeightKey,
+  type VizCoocLayers,
 } from '../lib/vizTypography'
 import { useAppStore } from '../store'
 import type {
@@ -35,6 +33,8 @@ import type {
 import { CiteSpaceClusterTableModal, type CiteSpaceClusterRow } from './CiteSpaceClusterTableModal'
 import { CorpusFilterSection } from './CorpusFilterSection'
 import { SnapshotStatusBar } from './SnapshotStatusBar'
+import { GraphInsightPanel } from './GraphInsightPanel'
+import { VizTypographyPanel } from './VizTypographyPanel'
 
 interface Props {
   workspaceId: string
@@ -103,7 +103,11 @@ interface PlacedNode extends CooccurrenceNode {
   labelLines: string[]
   labelX: number
   labelY: number
+  origLabelX: number
+  origLabelY: number
   labelAlign: 'left' | 'right' | 'center'
+  labelFontSize: number
+  labelVisible: boolean
 }
 
 interface Viewport {
@@ -147,6 +151,13 @@ function escapeXml(str: string): string {
 function wrapLabel(term: string): string[] {
   const clean = term.trim()
   if (!clean) return ['']
+  // Keep bilingual "主术语 (Alias)" cleanly split on the parenthetical boundary
+  const parenMatch = clean.match(/^(.+?)\s+(\([^)]+\))$/)
+  if (parenMatch && clean.length > 9) {
+    const main = parenMatch[1].trim()
+    const alias = parenMatch[2].trim()
+    if (main && alias) return [main, alias]
+  }
   const hasAscii = /[A-Za-z]/.test(clean)
   if (hasAscii) {
     if (clean.length <= 12) return [clean]
@@ -181,11 +192,21 @@ function wrapLabel(term: string): string[] {
   return [clean.slice(0, 7), `${clean.slice(7, 13)}…`]
 }
 
+function estimateCoocTextW(text: string, fontSize: number): number {
+  let units = 0
+  for (const ch of text) {
+    units += /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/.test(ch) ? 1.02 : 0.62
+  }
+  return units * fontSize
+}
+
 /** Compute deterministic publication-grade 4-ring geometric Core–Periphery concentric circles (centered at 0,0). */
 function buildConcentricLayout(
   nodes: CooccurrenceNode[],
   ringScale: number,
   nodeScale: number,
+  coocTypo: VizCoocLayers,
+  masterVisible: boolean,
 ): { placed: PlacedNode[]; orbitRadii: Record<TierKey, number>; baseRadius: number } {
   const baseRadius = 315 * ringScale
   // Strictly geometric, evenly spaced 4 concentric rings (Core -> Semicore -> Semiperiphery -> Periphery)
@@ -232,6 +253,9 @@ function buildConcentricLayout(
     const list = buckets[tier]
     const ringR = orbitRadii[tier]
     const count = Math.max(1, list.length)
+    const tierLayer = coocTypo[tier]
+    const tierFontSize = tierLayer.size
+    const tierVisible = masterVisible && tierLayer.visible
 
     list.forEach((n, idx) => {
       const normF = (n.frequency - minFreq) / freqSpan
@@ -250,7 +274,7 @@ function buildConcentricLayout(
       // Crisp radial label positioning outside each node along its ring ray
       const cosA = Math.cos(angle)
       const labelOffset =
-        radius + (tier === 'periphery' ? 12 : tier === 'core' ? 9 : 8)
+        radius + (tier === 'periphery' ? 11 : tier === 'core' ? 8 : 7.5)
       const lx = count === 1 && tier === 'core' ? 0 : x + Math.cos(angle) * labelOffset
       const ly = count === 1 && tier === 'core' ? y + radius + 11 : y + Math.sin(angle) * labelOffset
       const labelAlign: 'left' | 'right' | 'center' =
@@ -270,28 +294,60 @@ function buildConcentricLayout(
         labelLines: wrapLabel(n.term),
         labelX: lx,
         labelY: ly,
+        origLabelX: lx,
+        origLabelY: ly,
         labelAlign,
+        labelFontSize: tierFontSize,
+        labelVisible: tierVisible,
       })
     })
   }
 
-  // Gentle vertical label separation within the same tier arc (preserves crisp concentric geometry)
-  for (let pass = 0; pass < 3; pass += 1) {
-    for (let i = 0; i < placed.length; i += 1) {
-      for (let j = i + 1; j < placed.length; j += 1) {
-        const a = placed[i]
-        const b = placed[j]
-        if (a.tierKey !== b.tierKey) continue
-        const dx = Math.abs(a.labelX - b.labelX)
-        const dy = a.labelY - b.labelY
-        if (dx < 58 && Math.abs(dy) < 16) {
-          const push = (16 - Math.abs(dy)) * 0.3
-          const sign = dy >= 0 ? 1 : -1
-          a.labelY += sign * push
-          b.labelY -= sign * push
+  // Multi-pass cross-tier 2D bounding-box label separation so adjacent & cross-ring labels stay legible
+  const visibleLabels = placed.filter((p) => p.labelVisible)
+  const metrics = visibleLabels.map((p) => {
+    const w = Math.max(...p.labelLines.map((l) => estimateCoocTextW(l, p.labelFontSize))) + 6
+    const h = p.labelLines.length * p.labelFontSize * 1.24 + 4
+    return { w, h }
+  })
+  const getBox = (p: PlacedNode, w: number, h: number) => {
+    const x0 = p.labelAlign === 'left' ? p.labelX : p.labelAlign === 'right' ? p.labelX - w : p.labelX - w * 0.5
+    return { x0, x1: x0 + w, y0: p.labelY - h * 0.5, y1: p.labelY + h * 0.5 }
+  }
+  for (let pass = 0; pass < 10; pass += 1) {
+    let anyMoved = false
+    for (let i = 0; i < visibleLabels.length; i += 1) {
+      for (let j = i + 1; j < visibleLabels.length; j += 1) {
+        const a = visibleLabels[i]
+        const b = visibleLabels[j]
+        const ba = getBox(a, metrics[i].w, metrics[i].h)
+        const bb = getBox(b, metrics[j].w, metrics[j].h)
+        const overlapX = Math.min(ba.x1, bb.x1) - Math.max(ba.x0, bb.x0)
+        const overlapY = Math.min(ba.y1, bb.y1) - Math.max(ba.y0, bb.y0)
+        if (overlapX > 0 && overlapY > 0) {
+          anyMoved = true
+          // Prefer pushing outer / lower-priority tier further and separating along vertical axis first
+          const rankA = tierRank(a.tierKey)
+          const rankB = tierRank(b.tierKey)
+          const weightA = rankA < rankB ? 0.28 : rankA > rankB ? 0.72 : 0.5
+          const weightB = 1 - weightA
+          if (overlapY <= overlapX * 1.35) {
+            const dy = a.labelY - b.labelY
+            const sign = dy === 0 ? (i < j ? -1 : 1) : dy > 0 ? 1 : -1
+            const push = (overlapY + 2) * 0.55
+            a.labelY += sign * push * weightA
+            b.labelY -= sign * push * weightB
+          } else {
+            const dx = a.labelX - b.labelX
+            const sign = dx === 0 ? (Math.cos(a.angle) >= 0 ? 1 : -1) : dx > 0 ? 1 : -1
+            const push = (overlapX + 2) * 0.35
+            a.labelX += sign * push * weightA
+            b.labelX -= sign * push * weightB
+          }
         }
       }
     }
+    if (!anyMoved) break
   }
 
   return { placed, orbitRadii, baseRadius }
@@ -321,8 +377,15 @@ export function CooccurrenceView({
   const [ringScale, setRingScale] = useState(1.0)
   const [nodeScale, setNodeScale] = useState(1.0)
   const [edgeOpacity, setEdgeOpacity] = useState(0.36)
-  const { prefs: typo, updatePrefs: updateTypo, fontCss, fontSvg, weightNum } = useVizTypography()
-  const fontSize = typo.fontSize
+  const {
+    prefs: typo,
+    updatePrefs: updateTypo,
+    scaleBaseSize,
+    resetPrefs: resetTypo,
+    fontCss,
+    fontSvg,
+    weightNum,
+  } = useVizTypography()
   const [paletteKey, setPaletteKey] = useState<PaletteKey>('classic')
   const [showOrbits, setShowOrbits] = useState(true)
   const [hideLowWeightEdges, setHideLowWeightEdges] = useState(false)
@@ -374,10 +437,15 @@ export function CooccurrenceView({
   }, [documents])
 
 
+  const inFlightRef = useRef(false)
+  const hasDataRef = useRef(false)
+  hasDataRef.current = Boolean(data)
+
   const fetchNetwork = useCallback(
     async (options: { useSaved?: boolean; refresh?: boolean; silent?: boolean } = {}) => {
       if (!workspaceId || activeScopeRef.current !== queryScope) return
       const seq = ++requestSeqRef.current
+      inFlightRef.current = true
       if (!options.silent) {
         setResult(null)
         setLoading(true)
@@ -396,15 +464,18 @@ export function CooccurrenceView({
         setResult({ scope: queryScope, value: res })
       } catch (error) {
         if (seq !== requestSeqRef.current) return
-        setResult(null)
         if (!options.silent) {
+          setResult(null)
           onNotify({
             type: 'error',
             message: error instanceof Error ? error.message : '无法加载文献词频共现网络',
           })
         }
       } finally {
-        if (seq === requestSeqRef.current) setLoading(false)
+        if (seq === requestSeqRef.current) {
+          inFlightRef.current = false
+          setLoading(false)
+        }
       }
     },
     [
@@ -420,12 +491,15 @@ export function CooccurrenceView({
   )
 
   useEffect(() => {
-    const refresh = () => void fetchNetwork({ useSaved: true })
-    const timer = window.setTimeout(refresh, 220)
-    window.addEventListener('focus', refresh)
+    const timer = window.setTimeout(() => void fetchNetwork({ useSaved: true }), 120)
+    const onFocus = () => {
+      if (inFlightRef.current) return
+      void fetchNetwork({ useSaved: true, silent: hasDataRef.current })
+    }
+    window.addEventListener('focus', onFocus)
     return () => {
       window.clearTimeout(timer)
-      window.removeEventListener('focus', refresh)
+      window.removeEventListener('focus', onFocus)
     }
     // The scope identifies the inputs to the current request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -440,11 +514,17 @@ export function CooccurrenceView({
         baseRadius: 295,
       }
     }
-    const built = buildConcentricLayout(data.nodes, ringScale, nodeScale)
+    const built = buildConcentricLayout(
+      data.nodes,
+      ringScale,
+      nodeScale,
+      typo.cooc,
+      typo.masterVisible,
+    )
     const nodeMap = new Map<string, PlacedNode>()
     for (const n of built.placed) nodeMap.set(n.id, n)
     return { ...built, nodeMap }
-  }, [data, ringScale, nodeScale])
+  }, [data, ringScale, nodeScale, typo.cooc, typo.masterVisible])
 
   const filteredEdges = useMemo(() => {
     if (!data) return [] as CooccurrenceEdge[]
@@ -512,17 +592,21 @@ export function CooccurrenceView({
       ctx.fillStyle = bg
       ctx.fillRect(0, 0, width, height)
 
-      // 1. Top-left Academic Title & Dynamic Subtitle
-      ctx.save()
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'top'
-      ctx.font = `700 17px ${fontCss}`
-      ctx.fillStyle = ink
-      ctx.fillText(titleText, 24, 20)
-      ctx.font = `500 11.5px ${fontCss}`
-      ctx.fillStyle = muted
-      ctx.fillText(subtitleText, 24, 44)
-      ctx.restore()
+      // 1. Top-left Academic Title & Dynamic Subtitle (obeys title layer toggle & size)
+      if (typo.masterVisible && typo.cooc.title.visible) {
+        const titlePx = typo.cooc.title.size
+        const subPx = Math.max(7.5, titlePx * 0.68)
+        ctx.save()
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'top'
+        ctx.font = `700 ${titlePx.toFixed(1)}px ${fontCss}`
+        ctx.fillStyle = ink
+        ctx.fillText(titleText, 24, 20)
+        ctx.font = `500 ${subPx.toFixed(1)}px ${fontCss}`
+        ctx.fillStyle = muted
+        ctx.fillText(subtitleText, 24, 24 + titlePx * 1.25)
+        ctx.restore()
+      }
 
       if (!layout.placed.length) return
 
@@ -622,26 +706,61 @@ export function CooccurrenceView({
         ctx.restore()
       }
 
-      // 5. Crisp 2-line wrapped academic labels with subtle halo
+      // 5. Crisp hierarchical 2-line academic labels (independent per-tier visibility, size & halo)
       for (const node of orderedNodes) {
-        const lit = isLitNode(node.id)
         const isSel = node.id === focusId
-        const sizePx = node.tierKey === 'core' ? fontSize + 1.5 : node.tierKey === 'semicore' ? fontSize + 0.5 : fontSize
+        if (!node.labelVisible && !isSel) continue
+        const lit = isLitNode(node.id)
+        const sizePx = node.labelFontSize + (isSel ? 1 : 0)
         const lineH = sizePx * 1.24
 
         ctx.save()
-        ctx.globalAlpha = hasFocus ? (lit ? 1 : 0.12) : 0.94
+        ctx.globalAlpha = hasFocus ? (lit ? 1 : 0.12) : 0.96
         const labelWeight = node.tierKey === 'core' || isSel ? Math.max(600, weightNum) : weightNum
-        ctx.font = `${labelWeight} ${sizePx}px ${fontCss}`
+        ctx.font = `${labelWeight} ${sizePx.toFixed(1)}px ${fontCss}`
         ctx.textAlign = node.labelAlign
         ctx.textBaseline = 'middle'
 
+        // Draw delicate hairline leader if anti-collision nudged this label away from its node
+        if (Math.hypot(node.labelX - node.origLabelX, node.labelY - node.origLabelY) > 9) {
+          ctx.save()
+          ctx.strokeStyle = isPaper ? 'rgba(100, 116, 139, 0.42)' : 'rgba(148, 163, 184, 0.45)'
+          ctx.lineWidth = 0.75 / Math.sqrt(vp.k)
+          ctx.beginPath()
+          ctx.moveTo(node.x + Math.cos(node.angle) * (node.radius + 1.5), node.y + Math.sin(node.angle) * (node.radius + 1.5))
+          ctx.lineTo(node.labelX, node.labelY)
+          ctx.stroke()
+          ctx.restore()
+        }
+
         const totalH = (node.labelLines.length - 1) * lineH
+        if (typo.haloMode === 'pill' || isSel) {
+          const maxW = Math.max(...node.labelLines.map((l) => ctx.measureText(l).width))
+          const bw = maxW + Math.max(6, sizePx * 0.75)
+          const bh = node.labelLines.length * lineH + Math.max(3, sizePx * 0.35)
+          const bx =
+            node.labelAlign === 'left'
+              ? node.labelX - 3
+              : node.labelAlign === 'right'
+                ? node.labelX - bw + 3
+                : node.labelX - bw * 0.5
+          const by = node.labelY - bh * 0.5
+          ctx.fillStyle = isPaper ? 'rgba(255, 255, 255, 0.92)' : 'rgba(8, 14, 28, 0.88)'
+          ctx.strokeStyle = isSel ? palette[node.tierKey] : isPaper ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.16)'
+          ctx.lineWidth = (isSel ? 1.1 : 0.7) / Math.sqrt(vp.k)
+          ctx.beginPath()
+          ctx.roundRect(bx, by, bw, bh, Math.min(6, bh * 0.38))
+          ctx.fill()
+          ctx.stroke()
+        }
+
         node.labelLines.forEach((line, idx) => {
           const ly = node.labelY - totalH * 0.5 + idx * lineH
-          ctx.lineWidth = 3.2
-          ctx.strokeStyle = isPaper ? 'rgba(255, 255, 255, 0.9)' : 'rgba(8, 14, 28, 0.9)'
-          ctx.strokeText(line, node.labelX, ly)
+          if (typo.haloMode !== 'none') {
+            ctx.lineWidth = Math.max(1.5, sizePx * 0.28)
+            ctx.strokeStyle = isPaper ? 'rgba(255, 255, 255, 0.94)' : 'rgba(8, 14, 28, 0.92)'
+            ctx.strokeText(line, node.labelX, ly)
+          }
           ctx.fillStyle = isSel ? palette[node.tierKey] : ink
           ctx.fillText(line, node.labelX, ly)
         })
@@ -650,32 +769,35 @@ export function CooccurrenceView({
 
       ctx.restore()
 
-      // 6. Bottom-left 4-Tier Academic Legend
-      ctx.save()
-      const legendX = 24
-      const legendTop = height - 118
-      ctx.fillStyle = isPaper ? 'rgba(255, 255, 255, 0.9)' : 'rgba(13, 19, 34, 0.84)'
-      ctx.strokeStyle = isPaper ? 'rgba(20, 24, 34, 0.12)' : 'rgba(255, 255, 255, 0.14)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.roundRect(legendX - 10, legendTop - 10, 142, 102, 10)
-      ctx.fill()
-      ctx.stroke()
-
-      TIER_ORDER.forEach((tier, idx) => {
-        const y = legendTop + 10 + idx * 21
-        ctx.fillStyle = palette[tier]
+      // 6. Bottom-left 4-Tier Academic Legend (obeys title/legend toggle)
+      if (typo.masterVisible && typo.cooc.title.visible) {
+        const legendPx = Math.max(8, Math.min(14, typo.cooc.title.size * 0.72))
+        ctx.save()
+        const legendX = 24
+        const legendTop = height - 118
+        ctx.fillStyle = isPaper ? 'rgba(255, 255, 255, 0.9)' : 'rgba(13, 19, 34, 0.84)'
+        ctx.strokeStyle = isPaper ? 'rgba(20, 24, 34, 0.12)' : 'rgba(255, 255, 255, 0.14)'
+        ctx.lineWidth = 1
         ctx.beginPath()
-        ctx.arc(legendX + 6, y, 5.5, 0, Math.PI * 2)
+        ctx.roundRect(legendX - 10, legendTop - 10, 142, 102, 10)
         ctx.fill()
-        ctx.fillStyle = ink
-        ctx.font = `600 11.5px ${fontCss}`
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'middle'
-        const cnt = data?.meta.tier_counts?.[tier]
-        ctx.fillText(`${TIER_DISPLAY[tier]}${typeof cnt === 'number' ? ` (${cnt})` : ''}`, legendX + 18, y + 0.5)
-      })
-      ctx.restore()
+        ctx.stroke()
+
+        TIER_ORDER.forEach((tier, idx) => {
+          const y = legendTop + 10 + idx * 21
+          ctx.fillStyle = palette[tier]
+          ctx.beginPath()
+          ctx.arc(legendX + 6, y, 5.5, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.fillStyle = ink
+          ctx.font = `600 ${legendPx.toFixed(1)}px ${fontCss}`
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'middle'
+          const cnt = data?.meta.tier_counts?.[tier]
+          ctx.fillText(`${TIER_DISPLAY[tier]}${typeof cnt === 'number' ? ` (${cnt})` : ''}`, legendX + 18, y + 0.5)
+        })
+        ctx.restore()
+      }
     },
     [
       adjacency,
@@ -683,13 +805,16 @@ export function CooccurrenceView({
       edgeOpacity,
       filteredEdges,
       fontCss,
-      fontSize,
       layout,
       palette,
       paperWhiteBg,
       showOrbits,
       subtitleText,
       titleText,
+      typo.cooc.title.size,
+      typo.cooc.title.visible,
+      typo.haloMode,
+      typo.masterVisible,
       weightNum,
     ],
   )
@@ -842,12 +967,19 @@ export function CooccurrenceView({
     const muted = paperWhiteBg ? '#5c6677' : '#94a3b8'
     const maxCo = Math.max(1, ...filteredEdges.map((e) => e.co_count || 1))
 
+    const showTitle = typo.masterVisible && typo.cooc.title.visible
+    const svgTitlePx = typo.cooc.title.size
+    const svgSubPx = Math.max(7.5, svgTitlePx * 0.68)
     const svg: string[] = [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
       `<rect width="100%" height="100%" fill="${bg}"/>`,
-      `<text x="28" y="34" font-family="${escapeXml(fontSvg)}" font-size="18" font-weight="700" fill="${ink}">${escapeXml(titleText)}</text>`,
-      `<text x="28" y="56" font-family="${escapeXml(fontSvg)}" font-size="12" fill="${muted}">${escapeXml(subtitleText)}</text>`,
+      ...(showTitle
+        ? [
+            `<text x="28" y="${(18 + svgTitlePx).toFixed(1)}" font-family="${escapeXml(fontSvg)}" font-size="${svgTitlePx.toFixed(1)}" font-weight="700" fill="${ink}">${escapeXml(titleText)}</text>`,
+            `<text x="28" y="${(24 + svgTitlePx + svgSubPx * 1.2).toFixed(1)}" font-family="${escapeXml(fontSvg)}" font-size="${svgSubPx.toFixed(1)}" fill="${muted}">${escapeXml(subtitleText)}</text>`,
+          ]
+        : []),
       `<g transform="translate(${ox.toFixed(1)}, ${oy.toFixed(1)}) scale(${k.toFixed(4)})">`,
     ]
 
@@ -885,36 +1017,52 @@ export function CooccurrenceView({
     }
     svg.push(`</g><g font-family="${escapeXml(fontSvg)}">`)
     for (const node of ordered) {
-      const fSize = node.tierKey === 'core' ? fontSize + 1.5 : node.tierKey === 'semicore' ? fontSize + 0.5 : fontSize
+      if (!node.labelVisible) continue
+      const fSize = node.labelFontSize
       const lineH = fSize * 1.24
       const totalH = (node.labelLines.length - 1) * lineH
       const anchor = node.labelAlign === 'left' ? 'start' : node.labelAlign === 'right' ? 'end' : 'middle'
       const fw = String(node.tierKey === 'core' ? Math.max(600, weightNum) : weightNum)
+      if (Math.hypot(node.labelX - node.origLabelX, node.labelY - node.origLabelY) > 9) {
+        const sx = node.x + Math.cos(node.angle) * (node.radius + 1.5)
+        const sy = node.y + Math.sin(node.angle) * (node.radius + 1.5)
+        svg.push(
+          `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${node.labelX.toFixed(1)}" y2="${node.labelY.toFixed(1)}" stroke="${muted}" stroke-opacity="0.45" stroke-width="${(0.75 / Math.sqrt(k)).toFixed(2)}"/>`,
+        )
+      }
+      const strokeAttr =
+        typo.haloMode !== 'none'
+          ? ` paint-order="stroke" stroke="${bg}" stroke-width="${Math.max(1.5, fSize * 0.28).toFixed(1)}"`
+          : ''
       node.labelLines.forEach((line, idx) => {
         const ly = node.labelY - totalH * 0.5 + idx * lineH
         svg.push(
-          `<text x="${node.labelX.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${fSize.toFixed(1)}" font-weight="${fw}" fill="${ink}" paint-order="stroke" stroke="${bg}" stroke-width="3">${escapeXml(line)}</text>`,
+          `<text x="${node.labelX.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="${anchor}" dominant-baseline="central" font-size="${fSize.toFixed(1)}" font-weight="${fw}" fill="${ink}"${strokeAttr}>${escapeXml(line)}</text>`,
         )
       })
     }
     svg.push(`</g></g>`)
 
     // Bottom-left 4-tier legend in SVG
-    const lx = 28
-    const lyTop = H - 122
-    svg.push(
-      `<g>`,
-      `<rect x="${lx - 10}" y="${lyTop - 10}" width="146" height="104" rx="10" fill="${bg}" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="1"/>`,
-    )
-    TIER_ORDER.forEach((tier, idx) => {
-      const y = lyTop + 11 + idx * 21
-      const cnt = data?.meta.tier_counts?.[tier]
+    if (showTitle) {
+      const lx = 28
+      const lyTop = H - 122
+      const legPx = Math.max(8, Math.min(14, svgTitlePx * 0.72))
       svg.push(
-        `<circle cx="${lx + 6}" cy="${y}" r="5.5" fill="${palette[tier]}"/>`,
-        `<text x="${lx + 18}" y="${y}" dominant-baseline="central" font-family="${escapeXml(fontSvg)}" font-size="12" font-weight="600" fill="${ink}">${TIER_DISPLAY[tier]}${typeof cnt === 'number' ? ` (${cnt})` : ''}</text>`,
+        `<g>`,
+        `<rect x="${lx - 10}" y="${lyTop - 10}" width="146" height="104" rx="10" fill="${bg}" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="1"/>`,
       )
-    })
-    svg.push(`</g></svg>`)
+      TIER_ORDER.forEach((tier, idx) => {
+        const y = lyTop + 11 + idx * 21
+        const cnt = data?.meta.tier_counts?.[tier]
+        svg.push(
+          `<circle cx="${lx + 6}" cy="${y}" r="5.5" fill="${palette[tier]}"/>`,
+          `<text x="${lx + 18}" y="${y}" dominant-baseline="central" font-family="${escapeXml(fontSvg)}" font-size="${legPx.toFixed(1)}" font-weight="600" fill="${ink}">${TIER_DISPLAY[tier]}${typeof cnt === 'number' ? ` (${cnt})` : ''}</text>`,
+        )
+      })
+      svg.push(`</g>`)
+    }
+    svg.push(`</svg>`)
 
     const blob = new Blob([svg.join('\n')], { type: 'image/svg+xml;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -991,6 +1139,15 @@ export function CooccurrenceView({
           loading={loading}
           onRefresh={() => void fetchNetwork({ refresh: true })}
           refreshLabel="更新共现"
+        />
+
+        <GraphInsightPanel
+          workspaceId={workspaceId}
+          viewType="cooccurrence"
+          projectId={filterProjectId}
+          excludeDocIds={excludeDocIds}
+          disabled={!data || data.nodes.length === 0}
+          onNotify={onNotify}
         />
 
         <div className="kg-sidebar-scroll">
@@ -1072,6 +1229,16 @@ export function CooccurrenceView({
             </div>
           </section>
 
+          {/* Dedicated Hierarchical Typography & Layer Visibility Panel */}
+          <VizTypographyPanel
+            scope="cooc"
+            prefs={typo}
+            onUpdate={updateTypo}
+            onScaleBase={scaleBaseSize}
+            onReset={resetTypo}
+            defaultOpen={true}
+          />
+
           {/* Visual Fine-Tuning */}
           <section className="kg-side-block">
             <div className="kg-side-block-head">
@@ -1122,47 +1289,6 @@ export function CooccurrenceView({
                   value={edgeOpacity}
                   onChange={(e) => setEdgeOpacity(Number(e.target.value))}
                 />
-              </label>
-
-              <label className="chord-field">
-                <span>标签字体（全库可视化同步）</span>
-                <select
-                  value={typo.fontFamily}
-                  onChange={(e) => updateTypo({ fontFamily: e.target.value as VizFontFamilyKey })}
-                >
-                  {(Object.keys(VIZ_FONT_FAMILIES) as VizFontFamilyKey[]).map((fk) => (
-                    <option key={fk} value={fk}>
-                      {VIZ_FONT_FAMILIES[fk].label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="kg-slider-row">
-                <div>
-                  <span>标签字号</span>
-                  <b>{fontSize.toFixed(1)} px</b>
-                </div>
-                <input
-                  type="range"
-                  min={8.5}
-                  max={17}
-                  step={0.5}
-                  value={fontSize}
-                  onChange={(e) => updateTypo({ fontSize: Number(e.target.value) })}
-                />
-              </label>
-
-              <label className="chord-field">
-                <span>字体粗细</span>
-                <select
-                  value={typo.fontWeight}
-                  onChange={(e) => updateTypo({ fontWeight: e.target.value as VizFontWeightKey })}
-                >
-                  <option value="normal">常规 (400)</option>
-                  <option value="medium">适中 (500 · 推荐)</option>
-                  <option value="bold">加粗 (700 · 印刷醒目)</option>
-                </select>
               </label>
 
               {/* Color Palette Selector */}

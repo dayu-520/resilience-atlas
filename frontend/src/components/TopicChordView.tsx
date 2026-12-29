@@ -22,10 +22,9 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import {
-  VIZ_FONT_FAMILIES,
   useVizTypography,
-  type VizFontFamilyKey,
-  type VizFontWeightKey,
+  type VizChordLayers,
+  type VizHaloMode,
 } from '../lib/vizTypography'
 import { useAppStore } from '../store'
 import type {
@@ -39,6 +38,8 @@ import type {
 import { CiteSpaceClusterTableModal, type CiteSpaceClusterRow } from './CiteSpaceClusterTableModal'
 import { CorpusFilterSection } from './CorpusFilterSection'
 import { SnapshotStatusBar } from './SnapshotStatusBar'
+import { GraphInsightPanel } from './GraphInsightPanel'
+import { VizTypographyPanel } from './VizTypographyPanel'
 
 interface ChordTransform {
   zoom: number
@@ -167,7 +168,7 @@ interface Props {
   onNotify: (item: { type: 'success' | 'error' | 'info'; message: string }) => void
 }
 
-type MethodKey = 'lda' | 'louvain'
+type MethodKey = 'lda' | 'louvain' | 'semantic'
 type MetricKey = 'co_count' | 'salton_cosine' | 'jaccard'
 type PaletteKey = 'morandi' | 'prism' | 'journal'
 type LabelMode = 'tangent' | 'radial'
@@ -338,12 +339,85 @@ function truncateRingLabel(text: string, maxChars: number): string {
 interface ArcLabelPlacement {
   arcIndex: number
   text: string
+  visible: boolean
+  isCore: boolean
+  fontSize: number
   mode: 'radial' | 'tangent'
   x: number
   y: number
   rotationDeg: number
   textAnchor: 'start' | 'middle' | 'end'
   leaderPoints: string | null // SVG polyline points when nudged or radial tick
+}
+
+interface RibbonLabelPlacement {
+  ribbonId: string
+  text: string
+  x: number
+  y: number
+}
+
+function resolveCoreTermIds(arcs: ArcGeom[]): Set<string> {
+  const n = arcs.length
+  if (n <= 3) return new Set(arcs.map((a) => a.term.id))
+  const coreCount = Math.max(3, Math.ceil(n * 0.4))
+  const ranked = [...arcs].sort(
+    (a, b) =>
+      (b.term.weighted_degree || b.term.frequency) - (a.term.weighted_degree || a.term.frequency),
+  )
+  return new Set(ranked.slice(0, coreCount).map((a) => a.term.id))
+}
+
+function computeRibbonLabelPlacements(
+  ribbons: RibbonGeom[],
+  metric: MetricKey,
+  fontSize: number,
+  activeTermId: string | null,
+  activeRibbonId: string | null,
+): RibbonLabelPlacement[] {
+  if (!ribbons.length) return []
+  const prioritized = [...ribbons].sort((a, b) => {
+    const score = (r: RibbonGeom) => {
+      if (activeRibbonId && r.id === activeRibbonId) return 10000
+      if (activeTermId && (r.link.source === activeTermId || r.link.target === activeTermId)) {
+        return 5000 + r.metricValue * 10
+      }
+      return r.metricValue
+    }
+    return score(b) - score(a)
+  })
+  const placed: Array<{ x0: number; y0: number; x1: number; y1: number }> = []
+  const out: RibbonLabelPlacement[] = []
+  const maxLabels = activeTermId || activeRibbonId ? 12 : 8
+  for (const rib of prioritized) {
+    if (out.length >= maxLabels) break
+    if (
+      (activeTermId || activeRibbonId) &&
+      rib.id !== activeRibbonId &&
+      rib.link.source !== activeTermId &&
+      rib.link.target !== activeTermId
+    ) {
+      continue
+    }
+    // Midpoint of quadratic ribbon curving through origin (0, 0) -> 0.25*P0 + 0.5*0 + 0.25*P1
+    const mx = 0.32 * rib.x1 + 0.32 * rib.x2
+    const my = 0.32 * rib.y1 + 0.32 * rib.y2
+    const text =
+      metric === 'co_count'
+        ? `${rib.link.co_count}`
+        : metric === 'salton_cosine'
+          ? rib.link.salton_cosine.toFixed(2)
+          : rib.link.jaccard.toFixed(2)
+    const bw = Math.max(14, text.length * fontSize * 0.72 + 6)
+    const bh = Math.max(10, fontSize + 4)
+    const box = { x0: mx - bw * 0.5, y0: my - bh * 0.5, x1: mx + bw * 0.5, y1: my + bh * 0.5 }
+    if (placed.some((b) => !(box.x1 + 2 < b.x0 || box.x0 - 2 > b.x1 || box.y1 + 2 < b.y0 || box.y0 - 2 > b.y1))) {
+      continue
+    }
+    placed.push(box)
+    out.push({ ribbonId: rib.id, text, x: mx, y: my })
+  }
+  return out
 }
 
 function estimateTextPx(text: string, fontSize: number): number {
@@ -355,50 +429,60 @@ function estimateTextPx(text: string, fontSize: number): number {
 }
 
 /**
- * Guaranteed collision-free circular label placement:
- * - In 'radial' mode (default): relaxes label angles iteratively around the full 2*PI ring so
- *   every adjacent pair maintains at least (fontSize * 1.48 / labelR) angular clearance, and draws
- *   a hairline radial/elbow leader tick connecting each arc midpoint to its label.
- * - In 'tangent' mode: places labels tangentially on wide arcs, and automatically promotes narrow
- *   arcs (where arc length < text width + 8px) to relaxed radial callouts so text NEVER piles up!
+ * Guaranteed collision-free circular label placement with hierarchical Core/Minor sizing & visibility:
+ * - Only visible arcs reserve angular slots, giving remaining visible terms extra breathing room.
+ * - Supports sizes down to 4.5px without artificial floor clamping.
  */
 function computeChordLabelPlacements(
   arcs: ArcGeom[],
   outerR: number,
   labelR: number,
   labelMode: LabelMode,
-  fontSize: number,
+  chordTypo: VizChordLayers,
+  masterVisible: boolean,
+  scaleFactor: number,
   maxChars: number,
 ): ArcLabelPlacement[] {
   const n = arcs.length
   if (!n) return []
 
   const TWO_PI = Math.PI * 2
+  const coreIds = resolveCoreTermIds(arcs)
   const texts = arcs.map((a) => truncateRingLabel(a.term.term, maxChars))
+  const isCoreList = arcs.map((a) => coreIds.has(a.term.id))
+  const visibleList = arcs.map((_, i) =>
+    masterVisible && (isCoreList[i] ? chordTypo.coreTerm.visible : chordTypo.minorTerm.visible),
+  )
+  const sizeList = arcs.map((_, i) => {
+    const raw = isCoreList[i] ? chordTypo.coreTerm.size : chordTypo.minorTerm.size
+    return Math.max(4, raw * scaleFactor)
+  })
 
-  // Decide which arcs use radial placement (all in 'radial' mode; narrow arcs in 'tangent' mode)
+  // Decide which visible arcs use radial placement (all in 'radial' mode; narrow arcs in 'tangent' mode)
   const useRadial: boolean[] = arcs.map((arc, i) => {
+    if (!visibleList[i]) return false
     if (labelMode === 'radial') return true
     const arcLenPx = (arc.endAngle - arc.startAngle) * (labelR + 4)
-    const textW = estimateTextPx(texts[i], fontSize)
+    const textW = estimateTextPx(texts[i], sizeList[i])
     return arcLenPx < textW + 10
   })
 
-  // Collect radial indices in circular order and relax their angles to prevent ANY collision
+  // Collect visible radial indices in circular order and relax their angles to prevent ANY collision
   const radialIndices: number[] = []
   for (let i = 0; i < n; i += 1) {
-    if (useRadial[i]) radialIndices.push(i)
+    if (visibleList[i] && useRadial[i]) radialIndices.push(i)
   }
 
   const relaxedAngles = arcs.map((a) => a.midAngle)
   const rCount = radialIndices.length
   if (rCount >= 2) {
     const radialBaseR = labelR + 10
-    const desiredGap = (fontSize * 1.52) / radialBaseR
+    const avgVisibleFont =
+      radialIndices.reduce((s, idx) => s + sizeList[idx], 0) / Math.max(1, rCount)
+    const desiredGap = (avgVisibleFont * 1.52) / radialBaseR
     const maxSafeGap = (TWO_PI / Math.max(rCount, 1)) * 0.94
     const minGap = Math.min(desiredGap, maxSafeGap)
 
-    // Unwrap angles monotonically starting from the first radial arc
     const baseTheta = relaxedAngles[radialIndices[0]]
     const unwrapped = radialIndices.map((idx) => {
       let a = relaxedAngles[idx]
@@ -406,7 +490,6 @@ function computeChordLabelPlacements(
       return a
     })
 
-    // 48 gentle circular repulsion iterations + weak spring back toward original midAngle
     const orig = [...unwrapped]
     for (let iter = 0; iter < 48; iter += 1) {
       let moved = false
@@ -423,7 +506,6 @@ function computeChordLabelPlacements(
           moved = true
         }
       }
-      // Subtle anchor pull toward true arc midpoint so labels stay close to their slice
       for (let k = 0; k < rCount; k += 1) {
         unwrapped[k] += (orig[k] - unwrapped[k]) * 0.04
       }
@@ -440,6 +522,24 @@ function computeChordLabelPlacements(
 
   return arcs.map((arc, i) => {
     const text = texts[i]
+    const visible = visibleList[i]
+    const isCore = isCoreList[i]
+    const fontSize = sizeList[i]
+    if (!visible) {
+      return {
+        arcIndex: i,
+        text,
+        visible: false,
+        isCore,
+        fontSize,
+        mode: 'radial',
+        x: 0,
+        y: 0,
+        rotationDeg: 0,
+        textAnchor: 'middle',
+        leaderPoints: null,
+      }
+    }
     if (useRadial[i]) {
       const targetAngle = relaxedAngles[i]
       const nudged = Math.abs(targetAngle - arc.midAngle) > 0.015
@@ -460,6 +560,9 @@ function computeChordLabelPlacements(
       return {
         arcIndex: i,
         text,
+        visible: true,
+        isCore,
+        fontSize,
         mode: 'radial',
         x: lx,
         y: ly,
@@ -478,6 +581,9 @@ function computeChordLabelPlacements(
     return {
       arcIndex: i,
       text,
+      visible: true,
+      isCore,
+      fontSize,
       mode: 'tangent',
       x: lx,
       y: ly,
@@ -636,7 +742,9 @@ function buildExportSvgString(
   labelMode: LabelMode,
   figureTitle: string,
   fontFamilySvg: string,
-  fontSize: number,
+  chordTypo: VizChordLayers,
+  masterVisible: boolean,
+  haloMode: VizHaloMode,
   fontWeight: number,
 ): string {
   const count = topics.length
@@ -652,6 +760,8 @@ function buildExportSvgString(
 
   const defs: string[] = []
   const bodies: string[] = []
+  const showTitle = masterVisible && chordTypo.topicTitle.visible
+  const titleFontPx = chordTypo.topicTitle.size
 
   const maxTerms = Math.max(...topics.map((t) => t.terms.length), 10)
   topics.forEach((topic, idx) => {
@@ -667,9 +777,15 @@ function buildExportSvgString(
       geom.outerR,
       geom.labelR,
       labelMode,
-      fontSize,
+      chordTypo,
+      masterVisible,
+      1.0,
       12,
     )
+    const ribbonLabels =
+      masterVisible && chordTypo.ribbonMetric.visible
+        ? computeRibbonLabelPlacements(geom.ribbons, metric, chordTypo.ribbonMetric.size, null, null)
+        : []
 
     for (const rib of geom.ribbons) {
       defs.push(
@@ -691,25 +807,45 @@ function buildExportSvgString(
       parts.push(
         `<path d="${arc.path}" fill="${arc.color}" stroke="#595e68" stroke-width="0.85" />`,
       )
-      if (pl?.leaderPoints) {
+      if (pl?.visible && pl.leaderPoints) {
         parts.push(
           `<polyline points="${pl.leaderPoints}" fill="none" stroke="#8c929e" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round" />`,
         )
       }
-      if (pl) {
+      if (pl?.visible) {
+        const fw = pl.isCore ? Math.max(600, fontWeight) : fontWeight
+        const haloAttr =
+          haloMode !== 'none'
+            ? ` paint-order="stroke" stroke="#ffffff" stroke-width="${Math.max(1.4, pl.fontSize * 0.26).toFixed(1)}"`
+            : ''
         parts.push(
           `<text x="${pl.x.toFixed(1)}" y="${pl.y.toFixed(1)}" transform="rotate(${pl.rotationDeg.toFixed(1)} ${pl.x.toFixed(1)} ${pl.y.toFixed(1)})" ` +
-            `text-anchor="${pl.textAnchor}" dominant-baseline="central" font-size="${fontSize.toFixed(1)}" font-weight="${fontWeight}" fill="#22262e">${escapeXml(pl.text)}</text>`,
+            `text-anchor="${pl.textAnchor}" dominant-baseline="central" font-size="${pl.fontSize.toFixed(1)}" font-weight="${fw}" fill="#22262e"${haloAttr}>${escapeXml(pl.text)}</text>`,
         )
       }
     }
+    for (const rl of ribbonLabels) {
+      const rs = chordTypo.ribbonMetric.size
+      const bw = Math.max(14, rl.text.length * rs * 0.72 + 6)
+      const bh = Math.max(10, rs + 4)
+      if (haloMode !== 'none') {
+        parts.push(
+          `<rect x="${(rl.x - bw * 0.5).toFixed(1)}" y="${(rl.y - bh * 0.5).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(bh * 0.45).toFixed(1)}" fill="#ffffff" fill-opacity="0.88" stroke="#cbd5e1" stroke-width="0.6" />`,
+        )
+      }
+      parts.push(
+        `<text x="${rl.x.toFixed(1)}" y="${rl.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${rs.toFixed(1)}" font-weight="600" fill="#334155">${escapeXml(rl.text)}</text>`,
+      )
+    }
     parts.push('</g>')
 
-    const caption = `${topic.code} ${customLabels[topic.topic_id] || topic.label}`
-    parts.push(
-      `<text x="${cx.toFixed(1)}" y="${(topPad + row * cellH + cellH - 22).toFixed(1)}" ` +
-        `text-anchor="middle" font-size="${(fontSize + 2.5).toFixed(1)}" font-weight="600" fill="#22262e">${escapeXml(caption)}</text>`,
-    )
+    if (showTitle) {
+      const caption = `${topic.code} ${customLabels[topic.topic_id] || topic.label}`
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(topPad + row * cellH + cellH - 22).toFixed(1)}" ` +
+          `text-anchor="middle" font-size="${titleFontPx.toFixed(1)}" font-weight="600" fill="#22262e">${escapeXml(caption)}</text>`,
+      )
+    }
     bodies.push(parts.join(''))
   })
 
@@ -720,7 +856,9 @@ function buildExportSvgString(
     `<rect width="100%" height="100%" fill="#ffffff" />\n` +
     `<defs>${defs.join('')}</defs>\n` +
     `${bodies.join('\n')}\n` +
-    `<text x="${(totalW / 2).toFixed(1)}" y="${(totalH - 20).toFixed(1)}" text-anchor="middle" font-size="${(fontSize + 4).toFixed(1)}" font-weight="700" fill="#181b20">${escapeXml(figureTitle)}</text>\n` +
+    (showTitle
+      ? `<text x="${(totalW / 2).toFixed(1)}" y="${(totalH - 20).toFixed(1)}" text-anchor="middle" font-size="${(titleFontPx + 2.5).toFixed(1)}" font-weight="700" fill="#181b20">${escapeXml(figureTitle)}</text>\n`
+      : '') +
     `</svg>`
   )
 }
@@ -791,7 +929,15 @@ export function TopicChordView({
   }, [])
 
   // Visual & Typography controls (shared across all Literature Studio viz views)
-  const { prefs: typo, updatePrefs: updateTypo, fontCss, fontSvg, weightNum } = useVizTypography()
+  const {
+    prefs: typo,
+    updatePrefs: updateTypo,
+    scaleBaseSize,
+    resetPrefs: resetTypo,
+    fontCss,
+    fontSvg,
+    weightNum,
+  } = useVizTypography()
   const [metric, setMetric] = useState<MetricKey>('co_count')
   const [paletteKey, setPaletteKey] = useState<PaletteKey>('morandi')
   const [labelMode, setLabelMode] = useState<LabelMode>('radial')
@@ -831,13 +977,18 @@ export function TopicChordView({
     return m
   }, [documents])
 
+  const inFlightRef = useRef(false)
+  const hasDataRef = useRef(false)
+  hasDataRef.current = Boolean(data)
+
   const fetchChordData = useCallback(
     async (options: { useSaved?: boolean; refresh?: boolean; silent?: boolean } = {}) => {
       if (!workspaceId || activeScopeRef.current !== queryScope) return
       const seq = ++requestSeqRef.current
+      inFlightRef.current = true
       setAiNaming(false)
-      setSelectedInspection(null)
       if (!options.silent) {
+        setSelectedInspection(null)
         setResult(null)
         setLoading(true)
       }
@@ -870,6 +1021,7 @@ export function TopicChordView({
         }
       } finally {
         if (seq === requestSeqRef.current) {
+          inFlightRef.current = false
           setLoading(false)
         }
       }
@@ -943,12 +1095,15 @@ export function TopicChordView({
   }, [data, effectiveExcluded, onNotify, queryScope, selectedProjectId, workspaceId])
 
   useEffect(() => {
-    const refresh = () => void fetchChordData({ useSaved: true })
-    const timer = window.setTimeout(refresh, 220)
-    window.addEventListener('focus', refresh)
+    const timer = window.setTimeout(() => void fetchChordData({ useSaved: true }), 120)
+    const onFocus = () => {
+      if (inFlightRef.current) return
+      void fetchChordData({ useSaved: true, silent: hasDataRef.current })
+    }
+    window.addEventListener('focus', onFocus)
     return () => {
       window.clearTimeout(timer)
-      window.removeEventListener('focus', refresh)
+      window.removeEventListener('focus', onFocus)
     }
     // The scope identifies the inputs to the current request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1035,7 +1190,9 @@ export function TopicChordView({
       labelMode,
       figureTitle,
       fontSvg,
-      typo.fontSize,
+      typo.chord,
+      typo.masterVisible,
+      typo.haloMode,
       weightNum,
     )
     const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
@@ -1058,7 +1215,9 @@ export function TopicChordView({
       labelMode,
       figureTitle,
       fontSvg,
-      typo.fontSize,
+      typo.chord,
+      typo.masterVisible,
+      typo.haloMode,
       weightNum,
     )
     const parser = new DOMParser()
@@ -1139,12 +1298,23 @@ export function TopicChordView({
           <button
             type="button"
             role="tab"
+            aria-selected={method === 'semantic'}
+            className={method === 'semantic' ? 'active' : ''}
+            onClick={() => setMethod('semantic')}
+            title="基于 bge-m3 跨语种语义向量聚类，自然聚合中英文同主题文献"
+          >
+            <Sparkles size={12} />
+            语义向量
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={method === 'lda'}
             className={method === 'lda' ? 'active' : ''}
             onClick={() => setMethod('lda')}
           >
             <Sparkles size={12} />
-            LDA 主题模型
+            LDA 主题
           </button>
           <button
             type="button"
@@ -1154,7 +1324,7 @@ export function TopicChordView({
             onClick={() => setMethod('louvain')}
           >
             <GitBranch size={12} />
-            Louvain 社区
+            Louvain
           </button>
         </div>
 
@@ -1198,6 +1368,17 @@ export function TopicChordView({
           loading={loading}
           onRefresh={() => void fetchChordData({ refresh: true })}
           refreshLabel="更新弦图"
+        />
+
+        <GraphInsightPanel
+          workspaceId={workspaceId}
+          viewType="topic_chord"
+          projectId={selectedProjectId}
+          excludeDocIds={excludedDocIds}
+          method={method}
+          numTopics={numTopics}
+          disabled={!data || data.topics.length === 0}
+          onNotify={onNotify}
         />
 
         {/* Corpus Scope & Per-Document Filter */}
@@ -1314,45 +1495,15 @@ export function TopicChordView({
           </label>
         </div>
 
-        {/* Shared Typography Controls (Synced across Chord / Co-occurrence / KG) */}
-        <div className="kg-core-slider chord-select-card">
-          <label className="chord-field">
-            <span>标签字体（全库可视化同步）</span>
-            <select
-              value={typo.fontFamily}
-              onChange={(e) => updateTypo({ fontFamily: e.target.value as VizFontFamilyKey })}
-            >
-              {(Object.keys(VIZ_FONT_FAMILIES) as VizFontFamilyKey[]).map((fk) => (
-                <option key={fk} value={fk}>
-                  {VIZ_FONT_FAMILIES[fk].label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="chord-slider-head" style={{ marginTop: 2 }}>
-            <span>标签字号</span>
-            <b>{typo.fontSize.toFixed(1)} px</b>
-          </div>
-          <input
-            type="range"
-            min={8.5}
-            max={17}
-            step={0.5}
-            value={typo.fontSize}
-            onChange={(e) => updateTypo({ fontSize: Number(e.target.value) })}
-          />
-          <label className="chord-field" style={{ marginTop: 2 }}>
-            <span>字体粗细</span>
-            <select
-              value={typo.fontWeight}
-              onChange={(e) => updateTypo({ fontWeight: e.target.value as VizFontWeightKey })}
-            >
-              <option value="normal">常规 (400)</option>
-              <option value="medium">适中 (500 · 推荐)</option>
-              <option value="bold">加粗 (700 · 印刷醒目)</option>
-            </select>
-          </label>
-        </div>
+        {/* Shared Hierarchical Typography & Layer Visibility Panel */}
+        <VizTypographyPanel
+          scope="chord"
+          prefs={typo}
+          onUpdate={updateTypo}
+          onScaleBase={scaleBaseSize}
+          onReset={resetTypo}
+          defaultOpen={true}
+        />
 
         {/* Actions: CiteSpace Table, AI Naming & Publication Export */}
         <div className="kg-sidebar-actions chord-actions">
@@ -1471,7 +1622,7 @@ export function TopicChordView({
                 const relScale = isSingle ? 1.0 : 0.88 + 0.12 * (topic.terms.length / maxTermCount)
                 const baseRadius = isSingle ? 176 : 132
                 const radius = baseRadius * relScale
-                const liveFontSize = isSingle ? typo.fontSize : Math.max(8.5, typo.fontSize - 0.5)
+                const labelScale = isSingle ? 1.0 : 0.94
                 const viewHalf = isSingle ? 312 : 244
                 const geom = computeChordLayout(
                   topic,
@@ -1485,7 +1636,9 @@ export function TopicChordView({
                   geom.outerR,
                   geom.labelR,
                   labelMode,
-                  liveFontSize,
+                  typo.chord,
+                  typo.masterVisible,
+                  labelScale,
                   isSingle ? 14 : 10,
                 )
                 const topicLabel = resolveTopicTitle(topic)
@@ -1502,6 +1655,16 @@ export function TopicChordView({
                     : null)
 
                 const hasHighlight = Boolean(activeTermId || activeRibbonId)
+                const ribbonLabels =
+                  typo.masterVisible && typo.chord.ribbonMetric.visible
+                    ? computeRibbonLabelPlacements(
+                        geom.ribbons,
+                        metric,
+                        typo.chord.ribbonMetric.size,
+                        activeTermId,
+                        activeRibbonId,
+                      )
+                    : []
                 const tf = zoomMap[topic.topic_id] || DEFAULT_CHORD_TRANSFORM
                 const effHalf = viewHalf / tf.zoom
                 const vbMinX = -effHalf - tf.panX
@@ -1688,14 +1851,14 @@ export function TopicChordView({
                                     {`${arc.term.term}｜频次 ${arc.term.frequency} · 加权度 ${arc.term.weighted_degree} · 覆盖 ${arc.term.doc_frequency} 篇`}
                                   </title>
                                 </path>
-                                {pl?.leaderPoints && (
+                                {pl?.visible && pl.leaderPoints && (
                                   <polyline
                                     points={pl.leaderPoints}
                                     className="chord-leader-line"
                                     fill="none"
                                   />
                                 )}
-                                {pl && (
+                                {pl?.visible && (
                                   <text
                                     x={pl.x}
                                     y={pl.y}
@@ -1703,8 +1866,18 @@ export function TopicChordView({
                                     textAnchor={pl.textAnchor}
                                     dominantBaseline="central"
                                     className={`chord-arc-label ${isArcLit ? 'is-lit' : ''}`}
-                                    fontSize={liveFontSize}
-                                    fontWeight={isArcLit ? 700 : weightNum}
+                                    fontSize={pl.fontSize}
+                                    fontWeight={isArcLit ? 700 : pl.isCore ? Math.max(600, weightNum) : weightNum}
+                                    style={
+                                      typo.haloMode !== 'none'
+                                        ? {
+                                            paintOrder: 'stroke',
+                                            stroke: 'var(--panel, #ffffff)',
+                                            strokeWidth: Math.max(1.4, pl.fontSize * 0.25),
+                                            strokeLinejoin: 'round',
+                                          }
+                                        : undefined
+                                    }
                                   >
                                     {pl.text}
                                   </text>
@@ -1713,42 +1886,87 @@ export function TopicChordView({
                             )
                           })}
                         </g>
+
+                        {/* Optional collision-free Ribbon Co-occurrence Metric Badges */}
+                        {ribbonLabels.length > 0 && (
+                          <g className="chord-ribbon-labels-layer" style={{ pointerEvents: 'none' }}>
+                            {ribbonLabels.map((rl) => {
+                              const rs = typo.chord.ribbonMetric.size
+                              const bw = Math.max(14, rl.text.length * rs * 0.72 + 6)
+                              const bh = Math.max(10, rs + 4)
+                              return (
+                                <g key={rl.ribbonId}>
+                                  {typo.haloMode !== 'none' && (
+                                    <rect
+                                      x={rl.x - bw * 0.5}
+                                      y={rl.y - bh * 0.5}
+                                      width={bw}
+                                      height={bh}
+                                      rx={bh * 0.45}
+                                      fill="var(--panel, #ffffff)"
+                                      fillOpacity={0.88}
+                                      stroke="var(--line-strong, #cbd5e1)"
+                                      strokeWidth={0.65}
+                                    />
+                                  )}
+                                  <text
+                                    x={rl.x}
+                                    y={rl.y}
+                                    textAnchor="middle"
+                                    dominantBaseline="central"
+                                    fontSize={rs}
+                                    fontWeight={Math.max(500, weightNum)}
+                                    fill="var(--text, #1f2430)"
+                                  >
+                                    {rl.text}
+                                  </text>
+                                </g>
+                              )
+                            })}
+                          </g>
+                        )}
                       </svg>
                     </ChordZoomStage>
 
-                    {/* Editable Academic Sub-figure Caption: (a) 基础设施更新型 */}
-                    <footer className="chord-panel-caption">
-                      {editingTopicId === topic.topic_id ? (
-                        <form
-                          className="chord-caption-form"
-                          onSubmit={(e) => {
-                            e.preventDefault()
-                            commitEditLabel(topic.topic_id)
-                          }}
-                        >
-                          <span>{topic.code}</span>
-                          <input
-                            autoFocus
-                            maxLength={28}
-                            value={editingDraft}
-                            onChange={(e) => setEditingDraft(e.target.value)}
-                            onBlur={() => commitEditLabel(topic.topic_id)}
-                          />
-                        </form>
-                      ) : (
-                        <button
-                          type="button"
-                          className="chord-caption-btn"
-                          title="点击自定义该主题的学术图注名称（导出 SVG/PNG 时同步生效）"
-                          onClick={() => startEditLabel(topic)}
-                        >
-                          <b>
-                            {topic.code} {topicLabel}
-                          </b>
-                          <Pencil size={11} />
-                        </button>
-                      )}
-                    </footer>
+                    {/* Editable Academic Sub-figure Caption (obeys topicTitle visibility & size) */}
+                    {typo.masterVisible && typo.chord.topicTitle.visible && (
+                      <footer className="chord-panel-caption">
+                        {editingTopicId === topic.topic_id ? (
+                          <form
+                            className="chord-caption-form"
+                            onSubmit={(e) => {
+                              e.preventDefault()
+                              commitEditLabel(topic.topic_id)
+                            }}
+                          >
+                            <span>{topic.code}</span>
+                            <input
+                              autoFocus
+                              maxLength={28}
+                              value={editingDraft}
+                              onChange={(e) => setEditingDraft(e.target.value)}
+                              onBlur={() => commitEditLabel(topic.topic_id)}
+                            />
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            className="chord-caption-btn"
+                            title="点击自定义该主题的学术图注名称（导出 SVG/PNG 时同步生效）"
+                            onClick={() => startEditLabel(topic)}
+                            style={{
+                              fontFamily: fontCss,
+                              fontSize: `${typo.chord.topicTitle.size}px`,
+                            }}
+                          >
+                            <b>
+                              {topic.code} {topicLabel}
+                            </b>
+                            <Pencil size={11} />
+                          </button>
+                        )}
+                      </footer>
+                    )}
                   </section>
                 )
               })}

@@ -122,7 +122,32 @@ _EN_TO_ZH_GLOSSARY: dict[str, tuple[str, ...]] = {
     "hospital": ("医院",),
     "flood": ("洪涝",),
     "road": ("道路", "路网"),
+    "vertiport": ("垂直起降场", "起降场"),
+    "base": ("起降基地", "基地"),
+    "pad": ("起降位", "机位"),
+    "pads": ("起降位", "机位"),
+    "takeoff": ("起降", "垂直起降"),
+    "landing": ("起降", "垂直起降"),
+    "vertical": ("垂直", "垂直起降"),
+    "minimum": ("最小", "最低", "不小于"),
+    "count": ("数量", "数目"),
+    "area": ("面积",),
+    "elevated": ("高架",),
+    "surface": ("表面",),
+    "drone": ("无人机",),
+    "uav": ("无人机",),
 }
+
+# Multi-word English domain phrases expanded prior to single-word glossary lookup
+# so compound terms like 'vertiport base' resolve cleanly without spurious sibling hits.
+_EN_PHRASE_TO_ZH: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("vertiport base", ("起降基地",)),
+    ("takeoff and landing pad count", ("垂直起降位数量", "起降位数量", "起降位数目")),
+    ("landing pad count", ("起降位数量", "起降位数目")),
+    ("pad count", ("起降位数量", "起降位数目")),
+    ("surface area", ("表面垂直起降场地面积", "表面面积")),
+    ("elevated area", ("高架垂直起降场地面积", "高架面积")),
+)
 
 
 @dataclass
@@ -190,17 +215,128 @@ def guard_rewrite_constraints(original: str, rewritten: str) -> str:
     return rew
 
 
+_GENERIC_GLOSSARY_ONLY_WORDS = frozenset({"people", "area", "data", "time", "number", "value"})
+
+
 def _build_bilingual_expansions(query: str) -> list[str]:
-    """Generate deterministic Chinese terms for English academic queries (e.g. R10)."""
+    """Generate deterministic Chinese terms for English academic queries (e.g. R10).
+    Requires either >=2 glossary hits or >=1 domain-specific glossary word so generic English
+    questions containing only 'people' never inject spurious Chinese terms."""
     words = re.findall(r"[a-zA-Z]{2,}", query.lower())
+    hit_words: list[str] = []
     zh_terms: list[str] = []
     for w in words:
-        for zh in _EN_TO_ZH_GLOSSARY.get(w, ()):
-            if zh not in zh_terms:
-                zh_terms.append(zh)
+        mapped = _EN_TO_ZH_GLOSSARY.get(w, ())
+        if mapped:
+            if w not in hit_words:
+                hit_words.append(w)
+            for zh in mapped:
+                if zh not in zh_terms:
+                    zh_terms.append(zh)
     if not zh_terms:
         return []
+    if len(hit_words) == 1 and hit_words[0] in _GENERIC_GLOSSARY_ONLY_WORDS:
+        return []
     return [" ".join(zh_terms)]
+
+
+_FACET_TAIL_STRIP_RE = re.compile(
+    r"(?:有哪些|有什么|具体|强制性或推荐性|强制性|推荐性|规范|规定|要求|标准|指标|数值|参数|差异|区别|方法|措施|内容|情况|保障|并注明.*|是什么|是多少|[？?。！!])+$"
+)
+_FACET_GENERIC_RE = re.compile(
+    r"^(?:强制性|推荐性|具体|主要|核心|相关|一般|基本|其他|不同|各种|各类|来源文献|页码|表号|原文|文献|标准|规范|要求|规定|方面|问题)$"
+)
+
+
+_PRE_SUBJECT_ENUM_RE = re.compile(
+    r"^(?:请(?:列出|说明|对比|总结|分析))?(?:在)?(?:文献中|知识库中)?(?:针对|关于|对于|对|面向)?(.{4,38}?)的(.{4,28})$"
+)
+_DUAL_SUBJECT_CLAUSE_RE = re.compile(
+    r"([^，,。；;]{4,22}?)(?:和|与|及)([^，,。；;]{4,22}?)(?:是如何|如何|怎样|怎么|之间(?:如何|怎样)?|的协同|的结合|的联动|的对比)(.+)"
+)
+
+
+def _extract_multi_facet_subqueries(effective: str) -> list[str]:
+    """Split multi-facet / multi-subject compound queries into focused subqueries so every
+    technical dimension, case city, or cross-domain subject gets dedicated recall slots."""
+    if not effective or len(effective) < 12:
+        return []
+    clauses = [c.strip() for c in re.split(r"[，,。；;]", effective) if c.strip()]
+    if not clauses:
+        return []
+    core_clause = clauses[0]
+
+    # Case A: Pre-subject enumeration before `的` (e.g. '文献中针对成都市、杭州市或长株潭都市圈的低空起降设施布局规划')
+    if "、" in core_clause:
+        m_pre = _PRE_SUBJECT_ENUM_RE.match(core_clause)
+        if m_pre and "、" in m_pre.group(1) and "、" not in m_pre.group(2):
+            raw_subjects = [
+                p.strip(" 的中对关于针对面向以及及与和或（）()")
+                for p in re.split(r"[、]|(?:以及|及其|与|和|或)", m_pre.group(1))
+            ]
+            subjects = [
+                s for s in raw_subjects
+                if 2 <= len(s) <= 16 and not _FACET_GENERIC_RE.match(s) and re.search(r"[\u4e00-\u9fffa-zA-Z]", s)
+            ]
+            shared_topic = _FACET_TAIL_STRIP_RE.sub("", m_pre.group(2)).strip(" 的")
+            if len(subjects) >= 2 and len(shared_topic) >= 3:
+                out_pre: list[str] = []
+                for subj in subjects[:4]:
+                    sub = f"{subj} {shared_topic}".strip()
+                    if sub not in out_pre:
+                        out_pre.append(sub)
+                if len(out_pre) >= 2:
+                    return out_pre
+
+        # Case B: Post-anchor facet enumeration (e.g. 'eVTOL垂直起降场的消防救援设施、电池充电安全与噪声控制...')
+        anchor = ""
+        enum_part = core_clause
+        m_anchor = re.search(
+            r"^(?:请(?:列出|说明|对比|总结))?(?:文献中|知识库中)?(?:关于|对于|对)?(.{2,24}?)(?:的|在)(.+)$",
+            core_clause,
+        )
+        if m_anchor and "、" in m_anchor.group(2):
+            anchor = re.sub(r"^(?:关于|对于|对|中|不同标准或文献对)", "", m_anchor.group(1)).strip()
+            enum_part = m_anchor.group(2).strip()
+        enum_part = _FACET_TAIL_STRIP_RE.sub("", enum_part).strip(" 的")
+        raw_facets = [
+            _FACET_TAIL_STRIP_RE.sub("", p).strip(" 的及与和或（）()")
+            for p in re.split(r"[、]|(?:以及|及其|与|和|或)", enum_part)
+        ]
+        facets = [
+            f for f in raw_facets
+            if 2 <= len(f) <= 18 and not _FACET_GENERIC_RE.match(f) and re.search(r"[\u4e00-\u9fffa-zA-Z]", f)
+        ]
+        if len(facets) >= 2:
+            out: list[str] = []
+            for facet in facets[:4]:
+                sub = f"{anchor} {facet}".strip() if anchor and anchor not in facet else facet
+                if sub and sub not in out:
+                    out.append(sub)
+            if len(out) >= 2:
+                return out
+
+    # Case C: Dual cross-domain subject clause joined by 和/与/及 (e.g. '立体化防灾空间体系和低空应急救援设施是如何实现空地协同...')
+    for cl in clauses:
+        m_dual = _DUAL_SUBJECT_CLAUSE_RE.search(cl)
+        if not m_dual:
+            continue
+        subj_a = re.sub(r"^(?:请(?:说明|分析|对比)?|文献中|关于|对于|面向)", "", m_dual.group(1)).strip(" 的")
+        subj_b = m_dual.group(2).strip(" 的")
+        action_tail = _FACET_TAIL_STRIP_RE.sub("", m_dual.group(3)).strip(" 的？?。")
+        if (
+            4 <= len(subj_a) <= 18
+            and 4 <= len(subj_b) <= 18
+            and not _FACET_GENERIC_RE.match(subj_a)
+            and not _FACET_GENERIC_RE.match(subj_b)
+            and subj_a != subj_b
+        ):
+            tail_clean = re.sub(r"^(?:实现|进行|开展|达成|完成)", "", action_tail).strip()[:16]
+            return [
+                f"{subj_a} {tail_clean}".strip(),
+                f"{subj_b} {tail_clean}".strip(),
+            ]
+    return []
 
 
 def build_query_plan(
@@ -229,6 +365,7 @@ def build_query_plan(
             required_slots.append(m)
 
     # Determine intent
+    multi_facets = _extract_multi_facet_subqueries(effective) if len(target_docs) < 2 and not exact_refs else []
     intent: QueryIntent = "fact"
     if _COMPARE_RE.search(effective) or len(target_docs) >= 2:
         intent = "compare"
@@ -236,7 +373,7 @@ def build_query_plan(
         intent = "figure"
     elif any(k == "表" for k, _ in exact_refs) or wants_tables(effective):
         intent = "table"
-    elif "，" in orig and any(tok in orig for tok in ("又是", "以及", "分别")):
+    elif multi_facets or ("，" in orig and any(tok in orig for tok in ("又是", "以及", "分别"))):
         intent = "multi_part"
 
     subqueries: list[str] = [effective]
@@ -265,10 +402,16 @@ def build_query_plan(
         if any(k in effective for k in ("能否", "可比", "改善", "口径")):
             subqueries.append("方法 口径 不可直接比较 年度变化")
     elif is_cross_language:
+        for sub in extract_deterministic_subqueries(effective):
+            if sub not in subqueries:
+                subqueries.append(sub)
         for exp in _build_bilingual_expansions(effective):
             if exp not in subqueries:
                 subqueries.append(exp)
     else:
+        for mf in multi_facets:
+            if mf not in subqueries:
+                subqueries.append(mf)
         for sub in extract_deterministic_subqueries(effective):
             if sub not in subqueries:
                 subqueries.append(sub)

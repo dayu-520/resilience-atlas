@@ -42,6 +42,20 @@ async def _shared_http_client() -> AsyncIterator[httpx.AsyncClient]:
 _XML_TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL | re.IGNORECASE)
 _XML_STRAY_OPEN_RE = re.compile(r"<tool_call>[\s\S]*$", re.IGNORECASE)
 _XML_STRAY_CLOSE_RE = re.compile(r"(?:\}\s*)?</tool_call>", re.IGNORECASE)
+_INLINE_THINK_RE = re.compile(r"<think>([\s\S]*?)</think>", re.IGNORECASE)
+_INLINE_THINK_STRAY_OPEN_RE = re.compile(r"<think>[\s\S]*$", re.IGNORECASE)
+_INLINE_THINK_STRAY_CLOSE_RE = re.compile(r"</think>", re.IGNORECASE)
+
+
+def _strip_inline_think_blocks(content: str) -> tuple[str, str]:
+    """Strip inline <think>...</think> scratchpad blocks from visible text while capturing reasoning."""
+    if not content or "<think>" not in content.lower() and "</think>" not in content.lower():
+        return content, ""
+    thoughts = [m.group(1).strip() for m in _INLINE_THINK_RE.finditer(content) if m.group(1).strip()]
+    cleaned = _INLINE_THINK_RE.sub("", content)
+    cleaned = _INLINE_THINK_STRAY_OPEN_RE.sub("", cleaned)
+    cleaned = _INLINE_THINK_STRAY_CLOSE_RE.sub("", cleaned).strip()
+    return cleaned, "\n".join(thoughts)
 
 
 def _try_parse_json_lenient(raw_body: str) -> dict[str, Any] | None:
@@ -112,18 +126,20 @@ def _extract_and_strip_xml_tool_calls(
 
 
 def _safe_stream_prefix_len(buf: str, inside_tag: bool) -> int:
-    """Return how many leading chars of `buf` are guaranteed not to be part of <tool_call> or </tool_call>."""
+    """Return how many leading chars of `buf` are guaranteed not to be part of <tool_call> or <think> tags."""
     if inside_tag:
         return 0
     lower = buf.lower()
-    open_idx = lower.find("<tool_call>")
-    if open_idx != -1:
-        return open_idx
-    close_idx = lower.find("</tool_call>")
-    if close_idx != -1:
-        return close_idx
-    # Hold back potential partial tag prefix at the tail (e.g. '<', '<tool', '}\n</tool')
-    for marker in ("<tool_call>", "</tool_call>"):
+    markers = ("<tool_call>", "</tool_call>", "<think>", "</think>")
+    earliest = len(buf)
+    for marker in markers:
+        pos = lower.find(marker)
+        if pos != -1 and pos < earliest:
+            earliest = pos
+    if earliest < len(buf):
+        return earliest
+    # Hold back potential partial tag prefix at the tail (e.g. '<', '<tool', '<thi', '}\n</tool')
+    for marker in markers:
         for k in range(min(len(buf), len(marker) - 1), 0, -1):
             if lower.endswith(marker[:k]):
                 return len(buf) - k
@@ -271,21 +287,37 @@ class LLMClient:
             extra_body=extra_body,
         )
         async with _shared_http_client() as client:
-            record_call("llm")
-            response = await client.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
-            if response.status_code in (400, 422) and (extra_body or response_format):
-                # Fallback cleanly if a third-party model endpoint rejects extra_body/response_format
-                fallback_payload = self._build_payload(
-                    messages,
-                    tools=tools,
-                    temperature=temperature,
-                    stream=False,
-                    max_tokens=max_tokens,
-                )
+            response: httpx.Response | None = None
+            for attempt in range(4):
                 record_call("llm")
-                response = await client.post(
-                    url, headers=self._headers(), json=fallback_payload, timeout=self.timeout
-                )
+                response = await client.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
+                if response.status_code in (400, 422) and (extra_body or response_format):
+                    # Fallback cleanly if a third-party model endpoint rejects extra_body/response_format
+                    payload = self._build_payload(
+                        messages,
+                        tools=tools,
+                        temperature=temperature,
+                        stream=False,
+                        max_tokens=max_tokens,
+                    )
+                    extra_body = None
+                    response_format = None
+                    record_call("llm")
+                    response = await client.post(
+                        url, headers=self._headers(), json=payload, timeout=self.timeout
+                    )
+                if response.status_code in (429, 502, 503, 504) and attempt < 3:
+                    retry_after_hdr = response.headers.get("Retry-After")
+                    wait_sec = min(22.0, 4.0 * (2 ** attempt))
+                    if retry_after_hdr:
+                        try:
+                            wait_sec = max(wait_sec, min(30.0, float(retry_after_hdr)))
+                        except ValueError:
+                            pass
+                    await asyncio.sleep(wait_sec)
+                    continue
+                break
+            assert response is not None
             if response.status_code >= 400:
                 raise RuntimeError(f"大模型接口调用失败 ({response.status_code}): {response.text[:400]}")
             data = response.json()
@@ -304,9 +336,11 @@ class LLMClient:
             )
         raw_content = str(message.get("content") or "")
         cleaned_content, final_tool_calls = _extract_and_strip_xml_tool_calls(raw_content, tool_calls)
+        cleaned_content, inline_reasoning = _strip_inline_think_blocks(cleaned_content)
+        reasoning_text = str(message.get("reasoning_content") or "") or inline_reasoning
         return ChatCompletionResult(
             content=cleaned_content,
-            reasoning_content=str(message.get("reasoning_content") or ""),
+            reasoning_content=reasoning_text,
             tool_calls=final_tool_calls,
             finish_reason=choice.get("finish_reason"),
         )
@@ -331,6 +365,7 @@ class LLMClient:
         finish_reason: str | None = None
         stream_buf = ""
         inside_xml_tool_call = False
+        inside_think_block = False
 
         async with _shared_http_client() as client:
             record_call("llm")
@@ -377,22 +412,61 @@ class LLMClient:
                                 stream_buf = stream_buf[end_idx + len("</tool_call>") :]
                                 inside_xml_tool_call = False
                                 continue
+                            if inside_think_block:
+                                end_idx = lower_buf.find("</think>")
+                                if end_idx == -1:
+                                    break
+                                thought = stream_buf[:end_idx]
+                                if thought:
+                                    reasoning_parts.append(thought)
+                                    yield ("reasoning", thought)
+                                stream_buf = stream_buf[end_idx + len("</think>") :]
+                                inside_think_block = False
+                                continue
                             open_idx = lower_buf.find("<tool_call>")
                             close_idx = lower_buf.find("</tool_call>")
-                            if open_idx != -1 and (close_idx == -1 or open_idx < close_idx):
-                                prefix = stream_buf[:open_idx]
-                                if prefix:
-                                    yield ("delta", prefix)
-                                stream_buf = stream_buf[open_idx + len("<tool_call>") :]
-                                inside_xml_tool_call = True
-                                continue
-                            if close_idx != -1:
-                                prefix = _XML_STRAY_CLOSE_RE.sub("", stream_buf[: close_idx + len("</tool_call>")])
-                                if prefix:
-                                    yield ("delta", prefix)
-                                stream_buf = stream_buf[close_idx + len("</tool_call>") :]
-                                continue
-                            safe_len = _safe_stream_prefix_len(stream_buf, inside_xml_tool_call)
+                            think_open = lower_buf.find("<think>")
+                            think_close = lower_buf.find("</think>")
+                            # Handle whichever tag opens/closes earliest in stream_buf
+                            candidates = [
+                                (pos, tag)
+                                for pos, tag in (
+                                    (open_idx, "tool_open"),
+                                    (close_idx, "tool_close"),
+                                    (think_open, "think_open"),
+                                    (think_close, "think_close"),
+                                )
+                                if pos != -1
+                            ]
+                            if candidates:
+                                pos, tag = min(candidates, key=lambda item: item[0])
+                                if tag == "tool_open":
+                                    prefix = stream_buf[:pos]
+                                    if prefix:
+                                        yield ("delta", prefix)
+                                    stream_buf = stream_buf[pos + len("<tool_call>") :]
+                                    inside_xml_tool_call = True
+                                    continue
+                                if tag == "tool_close":
+                                    prefix = _XML_STRAY_CLOSE_RE.sub("", stream_buf[: pos + len("</tool_call>")])
+                                    if prefix:
+                                        yield ("delta", prefix)
+                                    stream_buf = stream_buf[pos + len("</tool_call>") :]
+                                    continue
+                                if tag == "think_open":
+                                    prefix = stream_buf[:pos]
+                                    if prefix:
+                                        yield ("delta", prefix)
+                                    stream_buf = stream_buf[pos + len("<think>") :]
+                                    inside_think_block = True
+                                    continue
+                                if tag == "think_close":
+                                    prefix = stream_buf[:pos]
+                                    if prefix:
+                                        yield ("delta", prefix)
+                                    stream_buf = stream_buf[pos + len("</think>") :]
+                                    continue
+                            safe_len = _safe_stream_prefix_len(stream_buf, inside_xml_tool_call or inside_think_block)
                             if safe_len > 0:
                                 yield ("delta", stream_buf[:safe_len])
                                 stream_buf = stream_buf[safe_len:]
@@ -412,19 +486,22 @@ class LLMClient:
                         if fn.get("arguments"):
                             entry.arguments_raw += str(fn["arguments"])
 
-        if stream_buf and not inside_xml_tool_call:
+        if stream_buf and not inside_xml_tool_call and not inside_think_block:
             tail = _XML_STRAY_CLOSE_RE.sub("", _XML_STRAY_OPEN_RE.sub("", stream_buf))
+            tail, _ = _strip_inline_think_blocks(tail)
             if tail:
                 yield ("delta", tail)
 
         ordered_tools = [tool_map[idx] for idx in sorted(tool_map)]
         raw_full_content = "".join(content_parts)
         cleaned_content, final_tools = _extract_and_strip_xml_tool_calls(raw_full_content, ordered_tools)
+        cleaned_content, inline_reasoning = _strip_inline_think_blocks(cleaned_content)
+        full_reasoning = "".join(reasoning_parts) or inline_reasoning
         yield (
             "done",
             ChatCompletionResult(
                 content=cleaned_content,
-                reasoning_content="".join(reasoning_parts),
+                reasoning_content=full_reasoning,
                 tool_calls=final_tools,
                 finish_reason=finish_reason,
             ),
@@ -470,20 +547,35 @@ class EmbeddingClient:
         client = _get_shared_http_client()
 
         async def _embed_one_batch(batch: list[str]) -> list[list[float]]:
-            record_call("embedding")
-            response = await client.post(
-                url,
-                headers=headers,
-                json={"model": self.model, "input": batch},
-                timeout=self.timeout,
-            )
-            if response.status_code >= 400:
-                raise RuntimeError(
-                    f"Embedding 接口调用失败 ({response.status_code}): {response.text[:300]}"
-                )
-            payload = response.json()
-            items = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
-            return [item["embedding"] for item in items]
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                try:
+                    record_call("embedding")
+                    response = await client.post(
+                        url,
+                        headers=headers,
+                        json={"model": self.model, "input": batch},
+                        timeout=self.timeout,
+                    )
+                    if response.status_code in (429, 502, 503, 504) and attempt < 2:
+                        await asyncio.sleep(min(4.0, 0.5 * (2**attempt)))
+                        continue
+                    if response.status_code >= 400:
+                        raise RuntimeError(
+                            f"Embedding 接口调用失败 ({response.status_code}): {response.text[:300]}"
+                        )
+                    payload = response.json()
+                    items = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
+                    return [item["embedding"] for item in items]
+                except (httpx.TimeoutException, httpx.ConnectError) as exc:
+                    last_exc = exc
+                    if attempt < 2:
+                        await asyncio.sleep(min(4.0, 0.5 * (2**attempt)))
+                        continue
+                    raise
+            if last_exc is not None:
+                raise last_exc
+            raise RuntimeError("Embedding 接口调用失败")
 
         if len(batches) == 1:
             vectors = await _embed_one_batch(batches[0])

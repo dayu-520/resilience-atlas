@@ -392,6 +392,8 @@ export interface KGStats {
   relation_count: number
   type_counts: Record<string, number>
   doc_coverage: number
+  total_docs?: number
+  uncovered_docs?: number
   community_count?: number
   modularity_q?: number
   density?: number
@@ -500,6 +502,7 @@ export interface TopicChordTopic {
   code: string
   label: string
   llr_label?: string
+  summary?: string
   doc_count: number
   chunk_count: number
   share: number
@@ -514,7 +517,7 @@ export interface TopicChordTopic {
 }
 
 export interface TopicChordMeta {
-  method: 'lda' | 'louvain' | string
+  method: 'lda' | 'louvain' | 'semantic' | string
   topic_count: number
   total_docs: number
   total_chunks: number
@@ -544,6 +547,56 @@ export interface KGBuildStatus {
   current_doc_title?: string | null
   error?: string | null
   updated_at?: string | null
+}
+
+export interface KGRefineResult {
+  workspace_id: string
+  project_id?: string | null
+  before_entities: number
+  after_entities: number
+  merged_clusters: number
+  entities_merged: number
+  noise_removed: number
+  types_corrected: number
+  relations_before: number
+  relations_after: number
+  used_llm: boolean
+  sample_merges: Array<{ primary: string; type: string; merged: string[] }>
+  sample_removed: string[]
+}
+
+export interface GraphCommunityProfile {
+  community_id: number
+  label: string
+  core_focus: string
+  key_terms: string[]
+  doc_count: number
+  node_count: number
+}
+
+export interface GraphBridgeConcept {
+  name: string
+  betweenness: number
+  connected_communities: string[]
+  role_explanation: string
+}
+
+export interface GraphResearchGap {
+  community_a: string
+  community_b: string
+  cross_edges: number
+  gap_description: string
+  opportunity: string
+}
+
+export interface GraphInsightData {
+  view_type: 'kg' | 'cooccurrence' | 'topic_chord'
+  overview: string
+  community_profiles: GraphCommunityProfile[]
+  bridge_concepts: GraphBridgeConcept[]
+  research_gaps: GraphResearchGap[]
+  used_llm: boolean
+  generated_at?: string | null
 }
 
 export interface DocumentChunkItem {

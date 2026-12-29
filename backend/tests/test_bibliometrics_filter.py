@@ -204,3 +204,144 @@ def test_chinese_boundary_completeness_blocks_chopped_fragments_even_without_kg_
     assert "防火分区" in term_names
     assert "民用无人驾驶航空器" in term_names or "垂直起降航空器" in term_names
 
+
+def test_single_doc_english_outlier_cannot_hijack_multidoc_chinese_consensus():
+    from app.services.bibliometrics import _extract_candidate_terms_from_corpus
+
+    chunks: list[tuple[str, str, str]] = []
+    # 10 Chinese documents sharing core domain themes (modest TF per doc, high DF=10)
+    for i in range(10):
+        chunks.append(
+            (
+                f"zh_{i}",
+                f"doc_zh_{i}",
+                "低空经济推动垂直起降场与无人机起降点规划建设，需重点评估空域安全、噪声防护距离与应急救援通道。",
+            )
+        )
+    # 1 verbose English outlier paper repeating e-commerce terms across 25 chunks (TF=50+, DF=1!)
+    for j in range(25):
+        chunks.append(
+            (
+                f"en_{j}",
+                "doc_en_outlier",
+                "Customer churn prediction using machine learning, XGBoost, and logistic regression improves customer retention in e-commerce.",
+            )
+        )
+
+    terms, _ = _extract_candidate_terms_from_corpus(
+        chunk_records=chunks,
+        seed_entities=["customer churn", "XGBoost", "低空经济", "垂直起降场"],
+        top_n=12,
+        min_freq=2,
+    )
+    top5_keys = [t["key"] for t in terms[:5]]
+    top5_dfs = [t["doc_frequency"] for t in terms[:5]]
+    # Top consensus themes MUST come from multi-doc Chinese themes (df >= 2), NEVER the df=1 outlier!
+    assert all(df >= 2 for df in top5_dfs), f"Single-doc outlier leaked into top 5: {[(t['term'], t['doc_frequency']) for t in terms[:5]]}"
+    assert any("垂直起降场" in k or "低空经济" in k for k in top5_keys)
+
+
+def test_bilingual_synonym_unification_aggregates_cross_language_doc_consensus():
+    from app.services.bibliometrics import _extract_candidate_terms_from_corpus
+
+    chunks = [
+        ("c1", "d1", "城市低空交通建设核心在于垂直起降场与无人机的协同运行。"),
+        ("c2", "d2", "垂直起降场选址需结合无人机航线与空域容量评估。"),
+        ("c3", "d3", "Vertiport network design and UAV routing optimize urban air mobility."),
+        ("c4", "d4", "Large-scale vertiport placement supports safe UAV operations."),
+    ]
+    terms, _ = _extract_candidate_terms_from_corpus(
+        chunk_records=chunks,
+        seed_entities=["垂直起降场", "vertiport", "无人机", "UAV"],
+        top_n=10,
+        min_freq=2,
+    )
+    by_label = {t["term"]: t for t in terms}
+    vert_items = [t for t in terms if "垂直起降场" in t["term"]]
+    assert len(vert_items) == 1
+    assert vert_items[0]["doc_frequency"] == 4
+    assert "vertiport" in vert_items[0]["term"].lower()
+    # Must NOT duplicate standalone English "vertiport" as a separate competing node
+    assert "vertiport" not in {k.casefold() for k in by_label}
+
+
+def test_luhn_curve_suppresses_both_single_doc_outliers_and_ubiquitous_background():
+    from app.services.bibliometrics import _luhn_consensus_specificity
+
+    n_docs = 47
+    outlier_df1 = _luhn_consensus_specificity(1, n_docs)
+    mid_band_df15 = _luhn_consensus_specificity(15, n_docs)
+    mid_band_df22 = _luhn_consensus_specificity(22, n_docs)
+    ubiquitous_df44 = _luhn_consensus_specificity(44, n_docs)
+
+    # Luhn's Law: mid-band domain consensus MUST strongly beat BOTH df=1 outliers and df=44/47 boilerplate
+    assert mid_band_df15 > outlier_df1 * 10.0
+    assert mid_band_df22 > outlier_df1 * 10.0
+    assert mid_band_df15 > ubiquitous_df44 * 5.0
+    assert mid_band_df22 > ubiquitous_df44 * 5.0
+
+
+def test_generic_2char_chinese_verbs_and_hypernyms_cannot_hijack_domain_concepts():
+    from app.services.bibliometrics import _extract_candidate_terms_from_corpus
+
+    # Simulate a 20-doc corpus where generic boilerplate ("设施/设备/技术/满足/使用/符合/规定/设置")
+    # appears in EVERY doc (df=20/20), while true domain concepts recur across 6-12 docs.
+    chunks: list[tuple[str, str, str]] = []
+    for i in range(20):
+        base = "本标准规定相关设施设备与技术要求均应满足使用环境条件并符合现行设置规定，确保人员安全实施。"
+        if i < 12:
+            domain = " 垂直起降场与最终进近和起飞区（FATO）应配置消防设施、障碍物限制面及电磁环境监测。"
+        else:
+            domain = " 无人机与电动垂直起降航空器（eVTOL）在低空空域执行应急救援与低空物流运输。"
+        chunks.append((f"c{i}", f"d{i}", base + domain))
+
+    terms, _ = _extract_candidate_terms_from_corpus(
+        chunk_records=chunks,
+        seed_entities=["垂直起降场", "FATO", "消防设施", "电磁环境", "无人机", "eVTOL", "应急救援"],
+        top_n=20,
+        min_freq=2,
+    )
+    labels = [t["term"] for t in terms]
+    generic_junk = {"设施", "设备", "技术", "满足", "使用", "符合", "规定", "设置", "实施", "环境", "人员"}
+    assert generic_junk.isdisjoint(set(labels)), f"Generic 2-char junk leaked into top terms: {generic_junk & set(labels)}"
+    # True domain concepts must dominate top 10
+    top10_joined = " ".join(labels[:10])
+    assert "垂直起降场" in top10_joined
+    assert "消防设施" in top10_joined or "应急救援" in top10_joined
+    assert "无人机" in top10_joined or "eVTOL" in top10_joined
+
+
+def test_pure_english_corpus_preserves_domain_phrases_and_filters_generic_unigrams():
+    from app.services.bibliometrics import _extract_candidate_terms_from_corpus
+
+    chunks = [
+        (
+            "c1",
+            "e1",
+            "How to set urban air mobility vertiport networks with spatial accessibility and machine learning.",
+        ),
+        (
+            "c2",
+            "e2",
+            "Machine learning and spatial accessibility strongly influence vertiport placement in urban air mobility.",
+        ),
+        (
+            "c3",
+            "e3",
+            "A wide range of social factors affect vertiport demand allocation and urban air mobility planning.",
+        ),
+    ]
+    terms, _ = _extract_candidate_terms_from_corpus(
+        chunk_records=chunks,
+        seed_entities=["Vertiport", "Urban Air Mobility", "Machine Learning", "Spatial Accessibility", "how", "set", "influence", "Range", "Social"],
+        top_n=15,
+        min_freq=2,
+    )
+    keys = {t["key"] for t in terms}
+    assert {"how", "set", "influence", "range", "social"}.isdisjoint(keys), f"Generic English words leaked: {keys}"
+    assert "vertiport" in keys
+    assert "urban air mobility" in keys
+    assert "machine learning" in keys
+
+
+

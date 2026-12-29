@@ -65,6 +65,7 @@ from .text_cleaner import (
     clean_markdown_noise_and_bilingual,
     dehyphenate_and_join_lines,
     detect_document_language,
+    has_exotic_script_mojibake,
     is_bold_font,
     sanitize_raw_unicode,
     semantic_unit_count,
@@ -137,6 +138,8 @@ _GENERIC_TITLE_RE = re.compile(
     r"[^\n]{2,24}关于提请审议[^\n]{0,40}的请示|"
     r"前\s*言|目\s*[录次]|摘\s*要|引\s*言|绪\s*论|附\s*录.*|第[一二三四五六七八九十0-9]+[章节篇部].*|"
     r"(?:ICS|CCS)\s*[:：]?\s*[A-Z0-9\.\s/]+|[A-Z]{1,6}|[A-Z]{1,4}/[A-Z0-9\s\-—–]+|"
+    r"transportation\s+research\s+part\s+[a-z](?:\s*[:：].*)?|"
+    r"journal\s+of\s+[a-z\s,&\-]{3,60}|"
     r"untitled|document|microsoft\s+word.*|slide\s*\d+|无标题|新建文档)$",
     re.IGNORECASE,
 )
@@ -467,9 +470,9 @@ def _is_valid_title_candidate(text: str | None) -> bool:
     if not text:
         return False
     cleaned = _clean_inline_spacing(text)
-    if not (4 <= len(cleaned) <= 120):
+    if not (4 <= len(cleaned) <= 240):
         return False
-    if _looks_like_mojibake(cleaned):
+    if _looks_like_mojibake(cleaned) or has_exotic_script_mojibake(cleaned, min_exotic=3, min_ratio=0.08):
         return False
     if _PAGE_NUM_ONLY_RE.match(cleaned):
         return False
@@ -549,7 +552,14 @@ def _classify_heading_level(text: str, avg_size: float, body_font: float, is_bol
         return None
 
     # 1. Explicit 3-level numbering (`2.2.1 匹配场景...`, `8.1.3 建设条件要求`) -> H4
+    #    Guard against full regulatory prose clauses (`1.0.1 为深入贯彻...`, `5.1.1 民用建筑新型基础设施应...`)
     if _H4_NUM_RE.match(cleaned):
+        body_after_num = re.sub(r"^\d+(?:\.\d+){2}\s*", "", cleaned).strip()
+        if not is_bold and (
+            len(body_after_num) > 22
+            or re.search(r"^(?:为|本|当|若|除)|(?:应当|应|宜|不得|不应|不宜|严禁|必须|符合下列|下列规定)", body_after_num)
+        ):
+            return None
         return 4
 
     # 2. Explicit 2-level numbering (`1.1 概念界定`, `6.2 分级要求`, `5.2 Performance Analysis`) -> H3
@@ -1347,7 +1357,10 @@ def _pdf_to_standard_markdown(
             page_meaningful_chars = len(_MEANINGFUL_TEXT_RE.findall(reconstructed_text)) + len(
                 re.findall(r"\d", reconstructed_text)
             )
-            if not is_toc_page and page_meaningful_chars < 25 and (page_has_images or page_meaningful_chars < 8):
+            if not is_toc_page and (
+                (page_meaningful_chars < 25 and (page_has_images or page_meaningful_chars < 8))
+                or has_exotic_script_mojibake(reconstructed_text, min_exotic=12, min_ratio=0.05)
+            ):
                 scanned_page_nums.append(page_num)
 
             if not reconstructed and not page_bookmarks:
@@ -1466,8 +1479,11 @@ def _pdf_to_standard_markdown(
                 )
                 if ocr_res.pages:
                     for pnum, ocr_text in ocr_res.pages.items():
-                        if ocr_text.strip() and not any(
-                            is_markdown_table_separator(line) for line in page_md_by_num.get(pnum, "").splitlines()
+                        existing_page_md = page_md_by_num.get(pnum, "")
+                        existing_is_garbled = has_exotic_script_mojibake(existing_page_md, min_exotic=12, min_ratio=0.05)
+                        if ocr_text.strip() and (
+                            existing_is_garbled
+                            or not any(is_markdown_table_separator(line) for line in existing_page_md.splitlines())
                         ):
                             page_md_by_num[pnum] = f"<!-- page: {pnum} -->\n\n{normalize_markdown_tables(ocr_text.strip())}"
                     page_count = ocr_res.total_pages or page_count
@@ -3260,9 +3276,75 @@ def chunk_standard_markdown(
         consolidated_buckets.append((b_title, b_hpath, b_kids))
         idx_b += 1
 
+    # Split oversized buckets (e.g. 100-page appendices or massive multi-table chapters)
+    # first by level-2 subsection, then into bounded sequential parts, strictly preserving unique parent titles.
+    max_parent_chars = 28000
+    max_parent_children = 32
+    bounded_buckets: list[tuple[str, list[str], list[MarkdownChunk]]] = []
+    used_parent_titles: set[str] = set()
+
+    def _unique_title(base: str) -> str:
+        cand = base.strip()[:220] or overview_label
+        if cand not in used_parent_titles:
+            used_parent_titles.add(cand)
+            return cand
+        n = 2
+        while True:
+            suffix = f"（第 {n} 段）" if doc_lang == "zh" else f" (Part {n})"
+            trial = f"{cand[:220 - len(suffix)]}{suffix}"
+            if trial not in used_parent_titles:
+                used_parent_titles.add(trial)
+                return trial
+            n += 1
+
+    def _emit_chunked_bucket(title_base: str, hpath: list[str], kids: list[MarkdownChunk]) -> None:
+        total_c = sum(len(c.content or "") for c in kids)
+        if total_c <= max_parent_chars and len(kids) <= max_parent_children:
+            u_title = _unique_title(title_base)
+            bounded_buckets.append((u_title, hpath if u_title == title_base else [*hpath[:-1], u_title], kids))
+            return
+        part_kids: list[MarkdownChunk] = []
+        part_chars = 0
+        part_num = 1
+        for kid in kids:
+            klen = len(kid.content or "")
+            if part_kids and (part_chars + klen > max_parent_chars or len(part_kids) >= max_parent_children):
+                suffix = f"（第 {part_num} 段）" if doc_lang == "zh" else f" (Part {part_num})"
+                u_title = _unique_title(f"{title_base}{suffix}")
+                bounded_buckets.append((u_title, [u_title], part_kids))
+                part_kids = []
+                part_chars = 0
+                part_num += 1
+            part_kids.append(kid)
+            part_chars += klen
+        if part_kids:
+            suffix = f"（第 {part_num} 段）" if doc_lang == "zh" else f" (Part {part_num})"
+            u_title = _unique_title(f"{title_base}{suffix}" if part_num > 1 else title_base)
+            bounded_buckets.append((u_title, [u_title], part_kids))
+
+    for b_title, b_hpath, b_kids in consolidated_buckets:
+        total_chars = sum(len(c.content or "") for c in b_kids)
+        if total_chars <= max_parent_chars and len(b_kids) <= max_parent_children:
+            _emit_chunked_bucket(b_title, b_hpath, b_kids)
+            continue
+        # Sub-group by level-2 heading (`heading_path[1]`) when available before sequential splitting
+        sub_groups: list[tuple[str, list[MarkdownChunk]]] = []
+        for kid in b_kids:
+            sub_key = kid.heading_path[1] if len(kid.heading_path) >= 2 and kid.heading_path[1] else b_title
+            if sub_groups and sub_groups[-1][0] == sub_key:
+                sub_groups[-1][1].append(kid)
+            else:
+                sub_groups.append((sub_key, [kid]))
+        if len(sub_groups) >= 2:
+            for sub_key, skids in sub_groups:
+                sub_title = b_title if sub_key == b_title else f"{b_title} > {sub_key}"
+                _emit_chunked_bucket(sub_title, [b_title] if sub_key == b_title else [b_title, sub_key], skids)
+        else:
+            _emit_chunked_bucket(b_title, b_hpath, b_kids)
+
     final_chunks: list[MarkdownChunk] = []
 
-    for parent_title, parent_hpath, group in consolidated_buckets:
+    for parent_title, parent_hpath, group in bounded_buckets:
         if not group:
             continue
         p_start = next((c.page_number for c in group if c.page_number is not None), None)
@@ -3285,6 +3367,15 @@ def chunk_standard_markdown(
             if part:
                 parent_parts.append(part)
         parent_text = _sanitize_chunk_math_blocks("\n\n".join(parent_parts).strip())
+        # Prevent inverted parent < child length when a bucket consists primarily of figure/formula cards
+        max_child_len = max((len((c.content or "").strip()) for c in group), default=0)
+        if len(parent_text) < max_child_len:
+            expanded_parts: list[str] = []
+            for child in group:
+                part = (child.content or "").strip()
+                if part:
+                    expanded_parts.append(part)
+            parent_text = _sanitize_chunk_math_blocks("\n\n".join(expanded_parts).strip())
 
         parent_idx = len(final_chunks)
         final_chunks.append(

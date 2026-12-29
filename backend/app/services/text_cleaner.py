@@ -30,6 +30,34 @@ _LEADING_PUA_BULLET_RE = re.compile(
 )
 _PUA_ALL_RE = re.compile(r"[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]")
 
+# Non-PUA exotic Unicode script ranges that appear when broken PDF custom ToUnicode
+# font maps shift CJK/Latin glyphs into unrelated scripts (Ethiopic, Khmer, Balinese,
+# Tibetan, Myanmar, Tagalog, Cherokee, Armenian, Syriac, Indic, etc.).
+_EXOTIC_MOJIBAKE_RE = re.compile(
+    r"[\u0530-\u058f\u0700-\u074f\u0900-\u0dff\u0f00-\u0fff\u1000-\u109f"
+    r"\u1200-\u139f\u13a0-\u13ff\u1700-\u17ff\u1800-\u18af\u1900-\u19df"
+    r"\u1a00-\u1bff\u1c00-\u1ccf]"
+)
+_NORMAL_SCRIPT_CHAR_RE = re.compile(rf"[{_CJK_CHAR}A-Za-z0-9]")
+
+
+def count_exotic_script_mojibake(text: str) -> tuple[int, int]:
+    """Return `(exotic_count, normal_char_count)` for detecting broken PDF font encodings."""
+    if not text:
+        return 0, 0
+    exotic = len(_EXOTIC_MOJIBAKE_RE.findall(text))
+    normal = len(_NORMAL_SCRIPT_CHAR_RE.findall(text))
+    return exotic, normal
+
+
+def has_exotic_script_mojibake(text: str, *, min_exotic: int = 8, min_ratio: float = 0.08) -> bool:
+    """Detect broken ToUnicode font maps that emit gibberish in exotic non-CJK/non-Latin scripts."""
+    exotic, normal = count_exotic_script_mojibake(text)
+    if exotic < min_exotic:
+        return False
+    total = exotic + normal
+    return total > 0 and (exotic / total) >= min_ratio
+
 _LIGATURE_MAP = str.maketrans(
     {
         "\ufb00": "ff",

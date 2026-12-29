@@ -78,6 +78,8 @@ def _clean_text(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
     lines = [line.rstrip() for line in text.split("\n")]
     cleaned = "\n".join(lines)
+    # Rejoin decimal numbers broken across newlines by PDF/OCR line wraps (e.g. '186.\n35' -> '186.35')
+    cleaned = re.sub(r"(?<=\d)\.\s*\n+\s*(?=\d)", ".", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return cleaned.strip()
 

@@ -16,7 +16,13 @@ from .parsing import _MD_TABLE_SEP_RE, ParsedSegment, _clean_text
 DEFAULT_CHUNK_MAX_CHARS = 580
 DEFAULT_CHUNK_OVERLAP_CHARS = 100
 
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？.!?])(?:[\"'”’）\)]+)?|\n+")
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[。！？!?])(?![\"'”’）\)])|"
+    r"(?<=[。！？!?][\"'”’）\)])|"
+    r"(?<=\.)(?!\d|[A-Za-z\"'”’）\)])|"
+    r"(?<=\.[\"'”’）\)])(?!\d|[A-Za-z])|"
+    r"\n+"
+)
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[；;，,、])\s*")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _LATIN_WORD_RE = re.compile(r"[a-z0-9][a-z0-9_\-]*")
@@ -61,7 +67,8 @@ def estimate_token_count(text: str) -> int:
 def _split_markdown_table_chunks(table_text: str, max_chars: int) -> list[str]:
     """
     Keep Markdown tables intact whenever possible (up to 1.6x max_chars);
-    for very large tables, split strictly on row boundaries and repeat the header + separator.
+    for very large tables, split strictly on row boundaries and repeat any preceding
+    table caption + header + separator on every piece so table IDs are never lost.
     """
     table_limit = max(max_chars, int(max_chars * 1.6))
     cleaned = table_text.strip()
@@ -69,11 +76,12 @@ def _split_markdown_table_chunks(table_text: str, max_chars: int) -> list[str]:
         return [cleaned]
 
     lines = [line.strip() for line in cleaned.split("\n") if line.strip()]
-    if len(lines) <= 2 or not _MD_TABLE_SEP_RE.match(lines[1]):
+    sep_idx = next((i for i, ln in enumerate(lines) if i >= 1 and _MD_TABLE_SEP_RE.match(ln)), -1)
+    if sep_idx < 1 or sep_idx + 1 >= len(lines):
         return [cleaned]
 
-    header_block = f"{lines[0]}\n{lines[1]}"
-    body_rows = lines[2:]
+    header_block = "\n".join(lines[: sep_idx + 1])
+    body_rows = lines[sep_idx + 1 :]
     pieces: list[str] = []
     current_rows: list[str] = [header_block]
     current_len = len(header_block)
@@ -254,14 +262,20 @@ def _extract_centered_parent_window(parent_text: str, child_text: str, max_chars
     anchor = c_body[:80].strip()
     pos = p_clean.find(anchor) if anchor else -1
     if pos < 0:
-        return p_clean[:max_chars].rstrip() + "…"
+        end_fb = max_chars
+        nl_fb = p_clean.rfind("\n", 0, end_fb)
+        if nl_fb > 0 and "|" in p_clean[nl_fb:end_fb]:
+            end_fb = nl_fb
+        return p_clean[:end_fb].rstrip() + "\n…"
 
     half = max(400, (max_chars - len(top_header) - 20) // 2)
     start = max(0, pos - half)
     end = min(len(p_clean), pos + len(c_body) + half)
     if start > 0:
         nl = p_clean.find("\n", start)
-        if 0 < nl - start < 240:
+        prev_nl = p_clean.rfind("\n", 0, start)
+        in_table_row = nl > start and "|" in p_clean[prev_nl + 1 : nl]
+        if nl > start and (in_table_row or (nl - start < 240)):
             start = nl + 1
     if end < len(p_clean):
         nl_end = p_clean.rfind("\n", start, end)

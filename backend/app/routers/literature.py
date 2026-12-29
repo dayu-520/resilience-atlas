@@ -57,8 +57,12 @@ from ..schemas import (
     DocumentOut,
     DocumentPatch,
     DocumentRechunkRequest,
+    GraphInsightOut,
+    GraphInsightRequest,
     KGBuildRequest,
     KGBuildStatusOut,
+    KGRefineRequest,
+    KGRefineResultOut,
     KnowledgeGraphOut,
     LiteratureAskRequest,
     LiteratureAskResponse,
@@ -1236,6 +1240,9 @@ def _snapshot_meta(snapshot, doc_count: int, *, restored: bool) -> AnalysisSnaps
     )
 
 
+_INFLIGHT_SCOPED_ANALYSES: dict[tuple[str, ...], asyncio.Future] = {}
+
+
 async def _run_scoped_analysis(
     db, workspace_id, user, project_id, excluded, view_type, params,
     build, response_model, *, use_saved, refresh, filters=None,
@@ -1263,20 +1270,59 @@ async def _run_scoped_analysis(
                 return response
             raise HTTPException(status_code=409, detail="分析期间文献范围已变化，请重试")
 
-    response = await build(db, workspace_id, **params, **(filters or {}), **visibility)
-    _, current_key, current_fingerprint, _ = await _analysis_state(
-        db, workspace_id, user, project_id, excluded, include_kg=kg
-    )
-    if (current_key, current_fingerprint) != (scope_key, fingerprint):
-        raise HTTPException(status_code=409, detail="分析期间文献范围已变化，请重试")
+    # Singleflight coalescing for identical concurrent scoped requests (prevents 2-3x CPU/LLM storms
+    # when the UI mounts or regains focus while a computation is already running).
+    inflight_key: tuple[str, ...] | None = None
     if not filters:
-        snapshot = await save_snapshot(
-            db, workspace_id, view_type, scope_key,
-            params=snapshot_params, corpus_fingerprint=fingerprint, doc_count=doc_count,
-            payload=response.model_dump(mode="json", exclude={"snapshot"}),
+        inflight_key = (
+            str(workspace_id),
+            str(view_type),
+            str(scope_key),
+            str(fingerprint),
+            json.dumps(snapshot_params, sort_keys=True, ensure_ascii=False),
         )
-        response.snapshot = _snapshot_meta(snapshot, doc_count, restored=False)
-    return response
+        existing_fut = _INFLIGHT_SCOPED_ANALYSES.get(inflight_key)
+        if existing_fut is not None and not existing_fut.done():
+            cached_payload, snap_meta = await asyncio.shield(existing_fut)
+            response = response_model.model_validate(cached_payload)
+            if snap_meta is not None:
+                response.snapshot = snap_meta
+            return response
+
+    leader_fut: asyncio.Future | None = None
+    if inflight_key is not None:
+        leader_fut = asyncio.get_running_loop().create_future()
+        _INFLIGHT_SCOPED_ANALYSES[inflight_key] = leader_fut
+
+    try:
+        response = await build(db, workspace_id, **params, **(filters or {}), **visibility)
+        _, current_key, current_fingerprint, _ = await _analysis_state(
+            db, workspace_id, user, project_id, excluded, include_kg=kg
+        )
+        if (current_key, current_fingerprint) != (scope_key, fingerprint):
+            raise HTTPException(status_code=409, detail="分析期间文献范围已变化，请重试")
+        payload_dict = response.model_dump(mode="json", exclude={"snapshot"})
+        snap_meta = None
+        if not filters:
+            snapshot = await save_snapshot(
+                db, workspace_id, view_type, scope_key,
+                params=snapshot_params, corpus_fingerprint=fingerprint, doc_count=doc_count,
+                payload=payload_dict,
+            )
+            snap_meta = _snapshot_meta(snapshot, doc_count, restored=False)
+            response.snapshot = snap_meta
+        if leader_fut is not None and not leader_fut.done():
+            leader_fut.set_result((payload_dict, snap_meta))
+        return response
+    except BaseException as exc:
+        if leader_fut is not None and not leader_fut.done():
+            leader_fut.set_exception(exc)
+            # Mark exception retrieved if no waiters joined so asyncio doesn't warn on GC
+            leader_fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        raise
+    finally:
+        if inflight_key is not None and _INFLIGHT_SCOPED_ANALYSES.get(inflight_key) is leader_fut:
+            _INFLIGHT_SCOPED_ANALYSES.pop(inflight_key, None)
 
 
 def _visible_build_status(status: KGBuildStatusOut, owner: bool) -> KGBuildStatusOut:
@@ -1327,14 +1373,50 @@ async def trigger_knowledge_graph_build(
 ) -> KGBuildStatusOut:
     membership = await require_editable_membership(db, workspace_id, user.id)
     owner = membership.role == WorkspaceRole.owner
+    if payload.project_id is not None:
+        await validate_project_in_workspace(db, workspace_id, payload.project_id, expected_scope="literature")
     if payload.doc_id is not None:
         docs = await load_analysis_documents(
             db, workspace_id, viewer_user_id=user.id, include_unapproved=owner, scope_doc_ids=[payload.doc_id],
         )
         if not docs:
             raise HTTPException(status_code=404, detail="所选文献不可用")
-    status = start_kg_build_task(workspace_id, doc_id=payload.doc_id, force=payload.force, viewer_user_id=user.id)
+    status = start_kg_build_task(
+        workspace_id,
+        doc_id=payload.doc_id,
+        project_id=payload.project_id,
+        force=payload.force,
+        auto_refine=payload.auto_refine,
+        viewer_user_id=user.id,
+    )
     return _visible_build_status(status, owner)
+
+
+@router.post(
+    "/workspaces/{workspace_id}/knowledge-graph/refine",
+    response_model=KGRefineResultOut,
+)
+async def refine_knowledge_graph(
+    workspace_id: uuid.UUID,
+    payload: KGRefineRequest = Body(default_factory=KGRefineRequest),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> KGRefineResultOut:
+    membership = await require_editable_membership(db, workspace_id, user.id)
+    owner = membership.role == WorkspaceRole.owner
+    if payload.project_id is not None:
+        await validate_project_in_workspace(db, workspace_id, payload.project_id, expected_scope="literature")
+    from ..services.graph_ai import refine_knowledge_graph_with_ai
+
+    return await refine_knowledge_graph_with_ai(
+        db,
+        workspace_id,
+        project_id=payload.project_id,
+        use_llm=payload.use_llm,
+        similarity_threshold=payload.similarity_threshold,
+        viewer_user_id=user.id,
+        include_unapproved=owner,
+    )
 
 
 @router.get(
@@ -1359,6 +1441,7 @@ async def get_literature_cooccurrence_network(
     top_n: int = 56,
     min_freq: int = 2,
     min_cooccurrence: int = 1,
+    use_ai_refine: bool = True,
     project_id: uuid.UUID | None = None,
     exclude_doc_ids: str | None = None,
     use_saved: bool = False,
@@ -1368,7 +1451,12 @@ async def get_literature_cooccurrence_network(
 ) -> CooccurrenceNetworkOut:
     return await _run_scoped_analysis(
         db, workspace_id, user, project_id, _parse_id_csv(exclude_doc_ids), "cooccurrence",
-        {"top_n": top_n, "min_freq": min_freq, "min_cooccurrence": min_cooccurrence},
+        {
+            "top_n": top_n,
+            "min_freq": min_freq,
+            "min_cooccurrence": min_cooccurrence,
+            "use_ai_refine": use_ai_refine,
+        },
         build_workspace_cooccurrence_network, CooccurrenceNetworkOut,
         use_saved=use_saved, refresh=refresh,
     )
@@ -1461,3 +1549,250 @@ async def polish_topic_chord_titles(
         titles={str(tid): title for tid, title in polished.items()},
         snapshot_updated_at=snapshot.updated_at,
     )
+
+
+@router.post(
+    "/workspaces/{workspace_id}/literature/graph-insight",
+    response_model=GraphInsightOut,
+)
+async def get_literature_graph_ai_insight(
+    workspace_id: uuid.UUID,
+    payload: GraphInsightRequest = Body(default_factory=GraphInsightRequest),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> GraphInsightOut:
+    """Generate topology-grounded AI scientific insights (community profiles, betweenness bridge
+    concepts, and inter-community structural-hole research gaps) for KG / Co-occurrence / Topic Chord."""
+    excluded = set(payload.exclude_doc_ids or ())
+    visibility, scope_key, fingerprint, doc_count = await _analysis_state(
+        db, workspace_id, user, payload.project_id, excluded, include_kg=(payload.view_type == "kg")
+    )
+    owner = bool(visibility.get("include_unapproved"))
+    snap_view = f"insight_{payload.view_type}"
+    if not payload.refresh:
+        snap = await get_snapshot_by_scope(db, workspace_id, snap_view, scope_key)
+        if snap and snap.corpus_fingerprint == fingerprint and snap.payload_json:
+            try:
+                return GraphInsightOut.model_validate(snap.payload_json)
+            except Exception:
+                pass
+
+    from ..services.graph_ai import generate_graph_ai_insight
+
+    communities_data: list[dict] = []
+    bridges_data: list[dict] = []
+    gaps_data: list[dict] = []
+    node_count = 0
+    edge_count = 0
+
+    # Reuse the underlying view's valid cached snapshot whenever available (cuts 30s -> 5ms!)
+    base_snap = await get_snapshot_by_scope(db, workspace_id, payload.view_type, scope_key)
+    base_snap_valid = bool(base_snap and base_snap.corpus_fingerprint == fingerprint and base_snap.payload_json)
+
+    if payload.view_type == "kg":
+        kg = None
+        if base_snap_valid and base_snap is not None:
+            try:
+                kg = KnowledgeGraphOut.model_validate(base_snap.payload_json)
+            except Exception:
+                kg = None
+        if kg is None:
+            kg = await get_workspace_knowledge_graph(
+                db, workspace_id, max_nodes=120,
+                project_id=payload.project_id, exclude_doc_ids=excluded,
+                viewer_user_id=user.id, include_unapproved=owner,
+            )
+        node_count = len(kg.nodes)
+        edge_count = len(kg.edges)
+        comm_label = {c.id: c.label for c in kg.communities}
+        comm_nodes: dict[int, list] = {}
+        node_comm: dict[str, int] = {}
+        for nd in kg.nodes:
+            cid = int(nd.community_id or 0)
+            comm_nodes.setdefault(cid, []).append(nd)
+            node_comm[nd.id] = cid
+        for c in kg.communities:
+            members = comm_nodes.get(c.id, [])
+            doc_set = {d for m in members for d in (m.source_doc_ids or [])}
+            kws = [t.term for t in (c.top_llr_terms or [])[:6]] or [m.name for m in members[:6]]
+            communities_data.append({
+                "id": c.id,
+                "label": c.label,
+                "keywords": kws,
+                "doc_count": len(doc_set),
+                "node_count": len(members),
+            })
+        cross_counts: dict[tuple[int, int], int] = {}
+        node_adj_comms: dict[str, set[str]] = {}
+        for ed in kg.edges:
+            ca = node_comm.get(ed.source_entity_id)
+            cb = node_comm.get(ed.target_entity_id)
+            if ca is not None and cb is not None and ca != cb:
+                pair = (min(ca, cb), max(ca, cb))
+                cross_counts[pair] = cross_counts.get(pair, 0) + 1
+                node_adj_comms.setdefault(ed.source_entity_id, set()).add(comm_label.get(cb, str(cb)))
+                node_adj_comms.setdefault(ed.target_entity_id, set()).add(comm_label.get(ca, str(ca)))
+        ranked_bridges = sorted(kg.nodes, key=lambda n: (n.betweenness, n.degree), reverse=True)[:6]
+        for nd in ranked_bridges:
+            connected = sorted(
+                {comm_label.get(int(nd.community_id or 0), ""), *node_adj_comms.get(nd.id, set())} - {""}
+            )
+            bridges_data.append({
+                "name": nd.name,
+                "betweenness": float(nd.betweenness or 0.0),
+                "connected_communities": connected,
+            })
+        major_comms = sorted(communities_data, key=lambda x: x["node_count"], reverse=True)[:5]
+        for i_a in range(len(major_comms)):
+            for i_b in range(i_a + 1, len(major_comms)):
+                ca, cb = major_comms[i_a], major_comms[i_b]
+                ce = cross_counts.get((min(ca["id"], cb["id"]), max(ca["id"], cb["id"])), 0)
+                gaps_data.append({
+                    "community_a": ca["label"],
+                    "community_b": cb["label"],
+                    "cross_edges": ce,
+                    "keywords_a": ca["keywords"],
+                    "keywords_b": cb["keywords"],
+                })
+        gaps_data.sort(key=lambda g: g["cross_edges"])
+
+    elif payload.view_type == "cooccurrence":
+        co = None
+        if base_snap_valid and base_snap is not None:
+            try:
+                co = CooccurrenceNetworkOut.model_validate(base_snap.payload_json)
+            except Exception:
+                co = None
+        if co is None:
+            co = await build_workspace_cooccurrence_network(
+                db, workspace_id, top_n=60, min_freq=2, min_cooccurrence=1,
+                use_ai_refine=True, project_id=payload.project_id,
+                exclude_doc_ids=excluded, viewer_user_id=user.id, include_unapproved=owner,
+            )
+        node_count = len(co.nodes)
+        edge_count = len(co.edges)
+        comm_label = {c.id: c.label for c in co.communities}
+        comm_nodes_co: dict[int, list] = {}
+        node_comm_co: dict[str, int] = {}
+        for nd in co.nodes:
+            cid = int(nd.community_id or 0)
+            comm_nodes_co.setdefault(cid, []).append(nd)
+            node_comm_co[nd.id] = cid
+        for c in co.communities:
+            members = comm_nodes_co.get(c.id, [])
+            doc_set = {d for m in members for d in (m.sample_doc_ids or [])}
+            kws = [t.term for t in (c.top_llr_terms or [])[:6]] or [m.term for m in members[:6]]
+            communities_data.append({
+                "id": c.id,
+                "label": c.label,
+                "keywords": kws,
+                "doc_count": len(doc_set),
+                "node_count": len(members),
+            })
+        cross_counts_co: dict[tuple[int, int], int] = {}
+        node_adj_co: dict[str, set[str]] = {}
+        for ed in co.edges:
+            ca = node_comm_co.get(ed.source)
+            cb = node_comm_co.get(ed.target)
+            if ca is not None and cb is not None and ca != cb:
+                pair = (min(ca, cb), max(ca, cb))
+                cross_counts_co[pair] = cross_counts_co.get(pair, 0) + 1
+                node_adj_co.setdefault(ed.source, set()).add(comm_label.get(cb, str(cb)))
+                node_adj_co.setdefault(ed.target, set()).add(comm_label.get(ca, str(ca)))
+        for nd in sorted(co.nodes, key=lambda n: (n.betweenness, n.weighted_degree), reverse=True)[:6]:
+            connected = sorted(
+                {comm_label.get(int(nd.community_id or 0), ""), *node_adj_co.get(nd.id, set())} - {""}
+            )
+            bridges_data.append({
+                "name": nd.term,
+                "betweenness": float(nd.betweenness or 0.0),
+                "connected_communities": connected,
+            })
+        major_comms = sorted(communities_data, key=lambda x: x["node_count"], reverse=True)[:5]
+        for i_a in range(len(major_comms)):
+            for i_b in range(i_a + 1, len(major_comms)):
+                ca, cb = major_comms[i_a], major_comms[i_b]
+                ce = cross_counts_co.get((min(ca["id"], cb["id"]), max(ca["id"], cb["id"])), 0)
+                gaps_data.append({
+                    "community_a": ca["label"],
+                    "community_b": cb["label"],
+                    "cross_edges": ce,
+                    "keywords_a": ca["keywords"],
+                    "keywords_b": cb["keywords"],
+                })
+        gaps_data.sort(key=lambda g: g["cross_edges"])
+
+    else:
+        tc = None
+        if base_snap_valid and base_snap is not None:
+            try:
+                sp = base_snap.params_json or {}
+                if sp.get("method") == payload.method and int(sp.get("num_topics") or 0) == int(payload.num_topics):
+                    tc = TopicChordDiagramOut.model_validate(base_snap.payload_json)
+            except Exception:
+                tc = None
+        if tc is None:
+            tc = await build_workspace_topic_chord_diagram(
+                db, workspace_id, method=payload.method, num_topics=payload.num_topics,
+                use_llm_naming=True, project_id=payload.project_id,
+                exclude_doc_ids=excluded, viewer_user_id=user.id, include_unapproved=owner,
+            )
+        node_count = sum(len(t.terms) for t in tc.topics)
+        edge_count = sum(len(t.links) for t in tc.topics)
+        term_topics: dict[str, list[str]] = {}
+        topic_doc_sets: dict[int, set[str]] = {}
+        for t in tc.topics:
+            communities_data.append({
+                "id": t.topic_id,
+                "label": t.label,
+                "keywords": t.top_keywords[:8],
+                "doc_count": t.doc_count,
+                "node_count": len(t.terms),
+            })
+            topic_doc_sets[t.topic_id] = set(t.sample_doc_ids or [])
+            for tr in t.terms:
+                term_topics.setdefault(tr.term, []).append(t.label)
+        shared_terms = sorted(
+            ((term, sorted(set(tlabels))) for term, tlabels in term_topics.items() if len(set(tlabels)) >= 2),
+            key=lambda x: len(x[1]),
+            reverse=True,
+        )[:6]
+        for term, tlabels in shared_terms:
+            bridges_data.append({
+                "name": term,
+                "betweenness": round(len(tlabels) / max(1, len(tc.topics)), 3),
+                "connected_communities": tlabels,
+            })
+        for i_a in range(len(communities_data)):
+            for i_b in range(i_a + 1, len(communities_data)):
+                ca, cb = communities_data[i_a], communities_data[i_b]
+                shared_d = len(topic_doc_sets.get(ca["id"], set()) & topic_doc_sets.get(cb["id"], set()))
+                gaps_data.append({
+                    "community_a": ca["label"],
+                    "community_b": cb["label"],
+                    "cross_edges": shared_d,
+                    "keywords_a": ca["keywords"],
+                    "keywords_b": cb["keywords"],
+                })
+        gaps_data.sort(key=lambda g: g["cross_edges"])
+
+    insight = await generate_graph_ai_insight(
+        view_type=payload.view_type,
+        communities=communities_data,
+        bridges=bridges_data,
+        gaps=gaps_data[:4],
+        total_docs=doc_count,
+        node_count=node_count,
+        edge_count=edge_count,
+    )
+    await save_snapshot(
+        db,
+        workspace_id=workspace_id,
+        view_type=snap_view,
+        scope_key=scope_key,
+        params={"view_type": payload.view_type, "method": payload.method, "num_topics": payload.num_topics},
+        corpus_fingerprint=fingerprint,
+        doc_count=doc_count,
+        payload=insight.model_dump(mode="json"),
+    )
+    return insight

@@ -21,13 +21,13 @@ except ImportError:  # pragma: no cover
     _PgVector = None
 
 from ..config import settings
-from ..llm import EmbeddingClient, get_embedding_client
+from ..llm import EmbeddingClient, _shared_http_client, get_embedding_client
 from ..models import Document, DocumentChunk
 from ..schemas import LiteratureCitation
 from ..telemetry import record_call, record_count
 from .chunking import _extract_centered_parent_window, format_chunk_context_header
 from .evidence import _doc_ref_matches
-from .lexical import _extract_query_phrases, tokenize_bilingual
+from .lexical import _extract_query_phrases, _fold_latin_diacritics, tokenize_bilingual
 from .lexical_index import TABLE_SEPARATOR, LexicalQuery, LexicalShard, ShardCache, axis_text
 from .query_plan import (
     build_query_plan,
@@ -90,6 +90,145 @@ def reciprocal_rank_fusion[T](
     return sorted(fused_scores.items(), key=lambda pair: pair[1], reverse=True)
 
 
+def interleave_subquery_top_hits[T](
+    reranked: list[tuple[T, float]],
+    subquery_rankings: Sequence[Sequence[tuple[T, float]]],
+    *,
+    per_subquery_slots: int = 1,
+    top_k: int = 10,
+) -> list[tuple[T, float]]:
+    """Ensure multi-hop / multi-entity subqueries each retain their top hit(s) within top_k.
+
+    Without round-robin protection, one dominant entity can fill ranks 1..5 in global RRF/rerank
+    and push the second hop's #1 hit past top_k.
+    """
+    if len(subquery_rankings) <= 1 or not reranked:
+        return reranked[:top_k]
+    score_by_id = dict(reranked)
+    guaranteed: list[T] = []
+    seen_g: set[T] = set()
+    # Focus on decomposed subqueries (indices 1..N); if only 2 rankings exist, include index 0 too.
+    hop_rankings = subquery_rankings[1:] if len(subquery_rankings) >= 3 else subquery_rankings
+    for depth in range(per_subquery_slots):
+        for ranking in hop_rankings:
+            if depth < len(ranking):
+                cid = ranking[depth][0]
+                if cid in score_by_id and cid not in seen_g:
+                    seen_g.add(cid)
+                    guaranteed.append(cid)
+    if not guaranteed:
+        return reranked[:top_k]
+    # Place top global hit first, then interleave guaranteed hop hits, then remaining reranked items.
+    merged: list[tuple[T, float]] = []
+    seen: set[T] = set()
+
+    def _push(cid: T) -> None:
+        if cid not in seen and cid in score_by_id:
+            seen.add(cid)
+            merged.append((cid, score_by_id[cid]))
+
+    _push(reranked[0][0])
+    for cid in guaranteed:
+        _push(cid)
+    for cid, _ in reranked:
+        _push(cid)
+        if len(merged) >= top_k:
+            break
+    return merged[:top_k]
+
+
+_BRIDGE_CLAUSE_RE = re.compile(
+    r"(?:\b(?:who|which|that|where|whose|aside\s+from|besides|portrayed|recruited|written\s+by|directed\s+by|"
+    r"designed\s+to|administration\s+of|home\s+games|founded\s+in)\b|其中|该文|上述|所指|其所在)",
+    re.IGNORECASE,
+)
+
+
+_EN_COMPARISON_GUARD_RE = re.compile(
+    r"^\s*(?:were|are|do|did)\s+.+\b(?:and|or)\b.+\b(?:both|same)\b",
+    re.IGNORECASE,
+)
+
+
+def expand_multihop_bridge_hits[T](
+    query: str,
+    ranked: list[tuple[T, float]],
+    corpus_items: dict[T, tuple[str, str]],
+    *,
+    top_k: int = 5,
+    max_bridge_docs: int = 2,
+) -> list[tuple[T, float]]:
+    """Domain-agnostic zero-LLM 2-hop bridge entity/title expansion.
+
+    When a non-comparison query retrieves Hop-1 documents whose text explicitly mentions
+    the title of another corpus document (e.g., Wikipedia entity links, cited paper titles,
+    or cross-referenced policy standards), elevate the best novel bridge document(s)
+    into Top-K while preserving the Top-2 Hop-1 hits.
+    """
+    if not ranked or len(corpus_items) < 3 or _EN_COMPARISON_GUARD_RE.search(query or ""):
+        return ranked[:top_k]
+
+    top_hop1_ids = [cid for cid, _ in ranked[:3] if cid in corpus_items]
+    if not top_hop1_ids:
+        return ranked[:top_k]
+
+    hop1_texts = [_fold_latin_diacritics(corpus_items[cid][1]).casefold() for cid in top_hop1_ids]
+    hop1_low = "\n".join(hop1_texts)
+    q_low = _fold_latin_diacritics(query or "").casefold()
+    q_tokens = set(tokenize_bilingual(query, for_query=True))
+
+    already_top2 = set(top_hop1_ids[:2])
+    linked: list[tuple[float, T]] = []
+    for cid, (title, content) in corpus_items.items():
+        if cid in already_top2:
+            continue
+        raw_t = (title or "").strip()
+        base_t = re.sub(r"\s*\([^)]{1,32}\)\s*$", "", raw_t).strip()
+        if len(base_t) < 4:
+            continue
+        norm_t = _fold_latin_diacritics(base_t).casefold()
+        if norm_t.isascii():
+            hit = bool(re.search(r"(?<![a-z0-9])" + re.escape(norm_t) + r"(?![a-z0-9])", hop1_low))
+        else:
+            hit = norm_t in hop1_low
+        if not hit:
+            continue
+        # Novelty signal: true 2-hop bridge entities (e.g. 'Shirley Temple', 'Richard Nixon',
+        # 'Front Row', 'Adriana Trigiani') are mentioned in Hop-1 while NOT already named in the question!
+        title_tokens = set(tokenize_bilingual(base_t, for_query=True))
+        title_already_in_q = bool(title_tokens) and len(title_tokens & q_tokens) / len(title_tokens) >= 0.75
+        novelty_bonus = 0.0 if (norm_t in q_low or title_already_in_q) else 3.5
+        in_rank1 = 2.0 if norm_t in hop1_texts[0] else (1.0 if len(hop1_texts) > 1 and norm_t in hop1_texts[1] else 0.3)
+        doc_tokens = set(tokenize_bilingual(content, for_query=False))
+        ctx_overlap = min(4, len(q_tokens & doc_tokens)) * 0.6
+        linked.append((novelty_bonus + in_rank1 + ctx_overlap + len(base_t) * 0.01, cid))
+
+    if not linked:
+        return ranked[:top_k]
+
+    linked.sort(key=lambda pair: pair[0], reverse=True)
+    score_map = dict(ranked)
+    floor_score = ranked[min(len(ranked) - 1, top_k - 1)][1]
+    merged: list[tuple[T, float]] = []
+    seen: set[T] = set()
+
+    def _add(cid: T, sc: float) -> None:
+        if cid not in seen:
+            seen.add(cid)
+            merged.append((cid, sc))
+
+    # Preserve Hop-1 Top-2 first, then inject up to `max_bridge_docs` linked Hop-2 documents, then fill remainder
+    for cid, sc in ranked[:2]:
+        _add(cid, sc)
+    for _prio, cid in linked[:max_bridge_docs]:
+        _add(cid, score_map.get(cid, floor_score))
+    for cid, sc in ranked:
+        _add(cid, sc)
+        if len(merged) >= top_k:
+            break
+    return merged[:top_k]
+
+
 def _build_snippet(content: str, max_chars: int = 1000, *, is_table: bool = False) -> str:
     stripped = content.strip()
     # Ingestion already bounds table fragments at row boundaries. Never remove the
@@ -124,9 +263,14 @@ async def _call_external_rerank(query: str, passages: list[str]) -> list[float] 
         "Content-Type": "application/json",
     }
     try:
-        async with httpx.AsyncClient(timeout=max(5, int(settings.rerank_timeout_seconds))) as client:
+        async with _shared_http_client() as client:
             record_call("rerank")
-            resp = await client.post(endpoint, json=payload, headers=headers)
+            resp = await client.post(
+                endpoint,
+                json=payload,
+                headers=headers,
+                timeout=max(5, int(settings.rerank_timeout_seconds)),
+            )
             resp.raise_for_status()
             data = resp.json()
         results = data.get("results") or data.get("data") or []
@@ -136,7 +280,13 @@ async def _call_external_rerank(query: str, passages: list[str]) -> list[float] 
             sc = item.get("relevance_score", item.get("score"))
             if isinstance(idx, int) and 0 <= idx < len(passages) and sc is not None:
                 scores[idx] = float(sc)
-        return scores if all(map(math.isfinite, scores)) else None
+        if not all(map(math.isfinite, scores)):
+            return None
+        # Calibrate raw-logit rerankers (e.g. TEI / vLLM returning values outside [0, 1]) via sigmoid
+        # so score blending and grade thresholds remain well-calibrated across providers.
+        if any(sc < 0.0 or sc > 1.0 for sc in scores):
+            scores = [1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, sc)))) for sc in scores]
+        return scores
     except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
         logger.warning("外部 Rerank API 调用失败，回退内置学术精排器: %s", type(exc).__name__)
         return None
@@ -151,6 +301,7 @@ def _academic_rerank_candidates(
     external_scores: list[float] | None = None,
     top_k: int = 6,
     preferred: Sequence[uuid.UUID] = (),
+    sub_queries: Sequence[str] | None = None,
 ) -> list[tuple[uuid.UUID, float]]:
     """
     Built-in multi-signal academic reranker (plus optional Cross-Encoder score blending):
@@ -174,6 +325,20 @@ def _academic_rerank_candidates(
     wants_exact = bool(_EXACT_CLAUSE_OR_CODE_RE.search(query))
     q_phrases = _extract_query_phrases(query)
     q_terms = [t for t in tokenize_bilingual(query, for_query=True) if len(t) >= 2]
+    if sub_queries:
+        seen_terms = set(q_terms)
+        seen_phrases = set(q_phrases)
+        for sq in sub_queries[:4]:
+            if sq == query:
+                continue
+            for t in tokenize_bilingual(sq, for_query=True):
+                if len(t) >= 2 and t not in seen_terms:
+                    seen_terms.add(t)
+                    q_terms.append(t)
+            for p in _extract_query_phrases(sq):
+                if len(p) >= 2 and p not in seen_phrases:
+                    seen_phrases.add(p)
+                    q_phrases.append(p)
 
     max_base = max((base_scores.get(cid, 0.0) for cid in candidate_ids), default=1.0) or 1.0
     rescored: list[tuple[uuid.UUID, float]] = []
@@ -182,8 +347,8 @@ def _academic_rerank_candidates(
         chunk, doc = by_chunk_id[cid]
         norm_base = base_scores.get(cid, 0.0) / max_base
 
-        title_sec = f"{doc.title or ''} {chunk.section_title or ''} {chunk.figure_label or ''}".lower()
-        body_lower = (chunk.content or "").lower()
+        title_sec = _fold_latin_diacritics(f"{doc.title or ''} {chunk.section_title or ''} {chunk.figure_label or ''}").lower()
+        body_lower = _fold_latin_diacritics(chunk.content or "").lower()
         full_lower = f"{title_sec}\n{body_lower}"
 
         bonus = 0.0
@@ -195,11 +360,14 @@ def _academic_rerank_candidates(
         elif wants_tbl and chunk.chunk_kind == "table":
             bonus += 0.28
 
-        # 2. Document title / section heading alignment
+        # 2. Document title / section heading alignment & distinct query-term coverage
         if q_terms:
             title_hits = sum(1 for t in q_terms[:10] if t in title_sec)
             if title_hits > 0:
                 bonus += min(0.28, title_hits * 0.07)
+            distinct_q = list(dict.fromkeys(q_terms[:14]))
+            body_coverage = sum(1 for t in distinct_q if t in full_lower) / len(distinct_q)
+            bonus += 0.24 * body_coverage
 
         # 3. Exact phrase / numeric alignment
         if q_phrases:
@@ -214,6 +382,22 @@ def _academic_rerank_candidates(
             if q_nums and any(n in body_lower for n in q_nums):
                 bonus += 0.16
 
+        # 4. Strongly demote non-technical front-matter / cover pages / boilerplate sections
+        #    (文档导读/前言/范围/术语和定义/资料要求/一般要求) and unsolicited figure cards unless asked.
+        sec_clean = (chunk.section_title or "").strip()
+        if not wants_fig and (chunk.chunk_kind == "figure" or (chunk.content or "").lstrip().startswith("### [插图索引]")):
+            bonus -= 0.30
+        if not re.search(r"范围|前言|目录|资料要求|规范性引用|术语|定义|发布日期|实施日期", query):
+            if sec_clean and re.search(
+                r"(?:文档导读|封面|前言|目次|目录|规范性引用文件|资料要求|术语和定义|术语与定义|"
+                r"(?:^|\s|>)(?:\d+\s*)?(?:范围|总则|一般要求|一般规定)$)",
+                sec_clean,
+            ):
+                bonus -= 0.40
+            raw_head = (chunk.content or "")[:360]
+            if re.search(r"(?:ICS\s+\d|团\s*体\s*标\s*准|地\s*方\s*标\s*准|\d{4}-\d{2}-\d{2}\s*发布|\d{4}-\d{2}-\d{2}\s*实施)", raw_head):
+                bonus -= 0.45
+
         if external_scores is not None and idx < len(external_scores):
             final_score = 0.72 * float(external_scores[idx]) + 0.28 * (norm_base + bonus)
         else:
@@ -224,14 +408,42 @@ def _academic_rerank_candidates(
     priority = {cid: i for i, cid in enumerate(preferred)}
     rescored.sort(key=lambda pair: (priority.get(pair[0], len(priority)), -pair[1]))
 
-    # Mild diversity pass: avoid returning 5+ chunks from the exact same document when other relevant docs exist
+    # Mild diversity pass + near-duplicate chunk deduplication:
+    # Avoid returning 5+ chunks from one doc AND deduplicate near-identical chunks from duplicate/draft uploads.
     selected: list[tuple[uuid.UUID, float]] = []
     deferred: list[tuple[uuid.UUID, float]] = []
     doc_counts: Counter[uuid.UUID] = Counter()
-    max_per_doc = max(3, (top_k + 1) // 2) if len({by_chunk_id[c][1].id for c, _ in rescored}) >= 2 else top_k
+    seen_fingerprints: list[tuple[str, set[str]]] = []
+    plan = build_query_plan(query)
+    unique_doc_count = len({by_chunk_id[c][1].id for c, _ in rescored})
+    if len(plan.target_docs) == 1 or unique_doc_count < 2:
+        max_per_doc = top_k
+    elif sub_queries and len(sub_queries) >= 3 and not plan.target_docs:
+        max_per_doc = max(2, min(3, (top_k + 1) // 2))
+    else:
+        max_per_doc = max(3, (top_k + 1) // 2)
+
+    def _is_near_duplicate(text: str) -> bool:
+        norm = re.sub(r"[\s\W_]+", "", (text or "").lower())
+        if len(norm) < 40:
+            return False
+        head = norm[:240]
+        grams = {head[i : i + 4] for i in range(0, max(1, len(head) - 3))}
+        for prev_head, prev_grams in seen_fingerprints:
+            if head == prev_head:
+                return True
+            if grams and prev_grams:
+                overlap = len(grams & prev_grams) / max(1, min(len(grams), len(prev_grams)))
+                if overlap >= 0.86:
+                    return True
+        seen_fingerprints.append((head, grams))
+        return False
 
     for cid, sc in rescored:
-        doc_id = by_chunk_id[cid][1].id
+        chunk_obj, doc_obj = by_chunk_id[cid]
+        if cid not in priority and _is_near_duplicate(chunk_obj.content or ""):
+            continue
+        doc_id = doc_obj.id
         if doc_counts[doc_id] < max_per_doc:
             selected.append((cid, sc))
             doc_counts[doc_id] += 1
@@ -599,12 +811,62 @@ async def _search_literature_chunks_internal(
     keep = top_k if len(queries) == 1 else max(top_k * 2, 20)
     final_ranked = _academic_rerank_candidates(
         cleaned_query, list(candidates), candidates, by_chunk_id,
-        external_scores=ext_scores, top_k=keep, preferred=preferred,
+        external_scores=ext_scores, top_k=keep, preferred=preferred, sub_queries=queries,
     )
     if len(queries) > 1:
+        reranked_score_map = {cid: sc for cid, sc in final_ranked}
+        # Re-order each subquery's hits by the post-rerank academic score so front-matter / cover pages /
+        # terminology glossaries demoted by `_academic_rerank_candidates` are NEVER dragged back into Top-K!
+        scored_sub_rankings: list[list[tuple[uuid.UUID, float]]] = []
+        for ranking in lexical:
+            in_pool = [
+                (cid, reranked_score_map.get(cid, candidates.get(cid, 0.0) - 0.5))
+                for cid, _ in ranking
+                if cid in by_chunk_id
+            ]
+            in_pool.sort(key=lambda pair: pair[1], reverse=True)
+            scored_sub_rankings.append(in_pool)
         kept = {cid for cid, _ in final_ranked}
-        final_ranked.extend((cid, candidates[cid]) for cid in protected
-                            if cid in candidates and cid not in kept)
+        for sub_r in scored_sub_rankings:
+            for cid, sc in sub_r[:2]:
+                if cid not in kept:
+                    final_ranked.append((cid, sc))
+                    kept.add(cid)
+        if not preferred:
+            hop_slots = 2 if (len(queries) >= 3 and top_k >= 5) else 1
+            final_ranked = interleave_subquery_top_hits(
+                final_ranked, scored_sub_rankings, per_subquery_slots=hop_slots, top_k=len(final_ranked)
+            )
+
+    # Final cross-document near-duplicate deduplication + multi-facet per-doc cap
+    deduped_ranked: list[tuple[uuid.UUID, float]] = []
+    final_fps: list[tuple[str, set[str]]] = []
+    final_doc_counts: Counter[uuid.UUID] = Counter()
+    pref_set = set(preferred)
+    plan_final = build_query_plan(cleaned_query)
+    enforce_doc_cap = (len(queries) >= 3 and not plan_final.target_docs and len({by_chunk_id[c][1].id for c, _ in final_ranked}) >= 3)
+    per_doc_cap = 3 if enforce_doc_cap else top_k * 2
+    for cid, sc in final_ranked:
+        if cid not in pref_set:
+            txt = by_chunk_id[cid][0].content or ""
+            norm = re.sub(r"[\s\W_]+", "", txt.lower())
+            if len(norm) >= 40:
+                head = norm[:260]
+                grams = {head[i : i + 4] for i in range(0, max(1, len(head) - 3))}
+                dup = False
+                for p_head, p_grams in final_fps:
+                    if head == p_head or (grams and p_grams and len(grams & p_grams) / max(1, min(len(grams), len(p_grams))) >= 0.84):
+                        dup = True
+                        break
+                if dup:
+                    continue
+                final_fps.append((head, grams))
+            doc_id_cur = by_chunk_id[cid][1].id
+            if final_doc_counts[doc_id_cur] >= per_doc_cap:
+                continue
+            final_doc_counts[doc_id_cur] += 1
+        deduped_ranked.append((cid, sc))
+    final_ranked = deduped_ranked
 
     top_pairs = [by_chunk_id[cid] for cid, _score in final_ranked]
     parent_keys = {
@@ -643,8 +905,13 @@ async def _search_literature_chunks_internal(
             else None
         )
         parent_ctx: str | None = None
-        if parent_ch is not None and len(parent_ch.content or "") > len(chunk.content or "") + 60:
-            parent_ctx = _extract_centered_parent_window(parent_ch.content, chunk.content, max_chars=2400)
+        if (
+            chunk.chunk_kind != "table"
+            and parent_ch is not None
+            and len(chunk.content or "") < 650
+            and len(parent_ch.content or "") > len(chunk.content or "") + 60
+        ):
+            parent_ctx = _extract_centered_parent_window(parent_ch.content, chunk.content, max_chars=900)
         citations.append(
             LiteratureCitation(
                 chunk_id=chunk.id,

@@ -79,7 +79,7 @@ def document_analysis_signature(documents: Sequence[Document]) -> tuple[tuple[st
     ))
 
 
-ANALYSIS_ALGO_VERSION = "v2-clean-terms"
+ANALYSIS_ALGO_VERSION = "v4-luhn-backbone"
 
 
 async def compute_corpus_fingerprint(

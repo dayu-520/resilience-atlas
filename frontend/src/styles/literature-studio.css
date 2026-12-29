@@ -2120,6 +2120,201 @@ html[data-theme='dark'] .kg-mode-pill button.active {
   font-size: 11px !important;
 }
 
+/* Shared Hierarchical Visualization Typography Panel (KG / Co-occurrence / Topic Chord) */
+.viz-typo-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.viz-typo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.viz-typo-collapse {
+  flex: 1;
+}
+
+.viz-typo-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.viz-typo-icon-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.viz-typo-icon-btn:hover {
+  border-color: var(--ink);
+  color: var(--text);
+}
+
+.viz-typo-icon-btn.active {
+  color: var(--text);
+  background: var(--panel-elevated, var(--panel));
+}
+
+.viz-typo-body {
+  gap: 9px !important;
+}
+
+.viz-typo-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.viz-typo-muted-banner {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px dashed var(--line-strong);
+  font-size: 10.5px;
+  color: var(--muted);
+  text-align: center;
+  background: var(--panel);
+}
+
+.viz-typo-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.viz-typo-layers-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.viz-typo-layers-title em {
+  font-style: normal;
+  font-size: 9.5px;
+  opacity: 0.8;
+}
+
+.viz-typo-layer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.viz-typo-layer-row.is-hidden {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
+.viz-typo-layer-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.viz-typo-eye {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.viz-typo-eye.is-on {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--panel-elevated, rgba(148, 163, 184, 0.12));
+}
+
+.viz-typo-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.viz-typo-layer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.viz-typo-layer-val {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-typo-layer-row.is-hidden .viz-typo-layer-val {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.viz-typo-range {
+  width: 100%;
+  margin: 0;
+  height: 14px;
+}
+
+.viz-typo-edge-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.viz-typo-edge-modes button {
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.viz-typo-edge-modes button.active {
+  background: var(--ink);
+  color: var(--ink-text);
+  border-color: var(--ink);
+}
+
 .kg-sidebar-foot {
   display: flex;
   flex-direction: column;

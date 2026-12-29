@@ -14,10 +14,12 @@ from dataclasses import dataclass
 from .text_cleaner import clean_inline_typography
 
 # Match standalone Figure captions while strictly rejecting wrapped prose mentions (`图3所示`, `Figure 3, consists of...`)
+# Support multi-level chapter-scoped numbering with optional spaces/dashes (`图2 - 51`, `图 2-1`, `Fig. 2.1`, `Figure A1`).
 _FIG_CAPTION_PARSE_RE = re.compile(
-    r"^(?:(图)\s*([A-Za-z]?\d{1,2}(?:[\.\-]\d{1,2})?)|(Fig(?:ure)?)\.?\s*([A-Za-z]?\d{1,2}(?:[\.\-]\d{1,2})?))\s*[\.:：]?\s*(.*)$",
+    r"^(?:(图)\s*([A-Za-z]?\d{1,2}(?:\s*[\.\-－–—]\s*\d{1,3})?)|(Fig(?:ure)?)\.?\s*([A-Za-z]?\d{1,2}(?:\s*[\.\-－–—]\s*\d{1,3})?))\s*[\.:：]?\s*(.*)$",
     re.IGNORECASE,
 )
+_FIG_ID_SEP_NORM_RE = re.compile(r"\s*([.\-－–—])\s*")
 _FALSE_CAPTION_TAIL_RE = re.compile(
     r"^(?:所示|表明|显示|给出|可知|可见|看出|中[，,的]|可[知得见]|和图|与图|及图|"
     r",\s+|\.\s+(?:The|This|In|As|It|We)\b|"
@@ -57,7 +59,11 @@ def parse_figure_caption_line(text: str) -> tuple[str, str, str] | None:
     if not m:
         return None
     is_cn = bool(m.group(1))
-    fig_id = (m.group(2) if is_cn else m.group(4)) or ""
+    raw_fig_id = (m.group(2) if is_cn else m.group(4)) or ""
+    fig_id = _FIG_ID_SEP_NORM_RE.sub(
+        lambda sm: "." if sm.group(1) == "." else "-",
+        raw_fig_id.strip(),
+    )
     rest = (m.group(5) or "").strip()
     if not fig_id:
         return None
@@ -380,7 +386,7 @@ def find_in_text_figure_explanations_detailed(
     Preserves exact `(heading_path, section_path)` so figures can inherit their true discussion section
     even when a page starts mid-previous-section or floats a figure to the top of a page.
     """
-    escaped = re.escape(fig_id)
+    escaped = re.sub(r"\\([.\-])", r"\\s*[\-－–—.]\\s*", re.escape(fig_id))
     mention_re = re.compile(
         rf"(?:(?:如图|见图|由图|从图|图)\s*{escaped}(?![0-9\.\-])|\bFig(?:ure)?s?\.?\s*{escaped}(?![0-9\.\-]))",
         re.IGNORECASE,

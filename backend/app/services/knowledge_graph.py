@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -17,17 +18,22 @@ from ..database import SessionLocal
 from ..deps import require_membership
 from ..llm import EmbeddingClient, LLMClient, LLMNotConfiguredError, get_embedding_client, get_llm_client
 from ..models import Document, DocumentChunk, KGEntity, KGRelation, WorkspaceRole
-from ..schemas import KGBuildStatusOut, KGEdgeOut, KGNodeOut, KGStatsOut, KnowledgeGraphOut
+from ..schemas import KGBuildStatusOut, KGCommunityOut, KGEdgeOut, KGNodeOut, KGStatsOut, KnowledgeGraphOut, LLRTermOut
+from ..rag.lexical import tokenize_bilingual
 from .analysis_snapshots import load_analysis_documents
 from .bibliometrics import (
     compute_network_analytics,
     find_bilingual_bridge_pairs,
     is_noise_academic_term,
+    matches_english_initialism,
 )
+from .citespace_metrics import rank_cluster_llr_terms
 
 logger = logging.getLogger(__name__)
 
 KG_ENTITY_TYPES: tuple[str, ...] = (
+    "基础设施/设施装备",
+    "应用场景/运行活动",
     "研究概念/理论",
     "评价指标",
     "研究方法/空间模型",
@@ -38,6 +44,322 @@ KG_ENTITY_TYPES: tuple[str, ...] = (
 )
 
 _ENTITY_TYPE_SET = frozenset(KG_ENTITY_TYPES)
+
+# Authoritative domain definitions to prevent LLM acronym hallucinations (e.g. FATO/TLOF)
+_AUTHORITATIVE_KG_DEFS: dict[str, tuple[str, str]] = {
+    "最终进近和起飞区（FATO）": (
+        "基础设施/设施装备",
+        "Final Approach and Take-Off area（最终进近和起飞区），航空器完成进近最终阶段至悬停或着陆及开始起飞动作的限定区域。",
+    ),
+    "接地和离地区（TLOF）": (
+        "基础设施/设施装备",
+        "Touchdown and Lift-Off area（接地和离地区），航空器能够安全接地着陆或离地起飞的承载区。",
+    ),
+    "电动垂直起降航空器（eVTOL）": (
+        "基础设施/设施装备",
+        "Electric Vertical Take-Off and Landing aircraft（电动垂直起降航空器），采用电推进系统并具备垂直起降能力的低空飞行器。",
+    ),
+    "低空垂直起降场": (
+        "基础设施/设施装备",
+        "供电动垂直起降航空器（eVTOL）或无人驾驶航空器起降、停放、充电与运营保障的低空起降基础设施。",
+    ),
+    "eVTOL垂直起降场": (
+        "基础设施/设施装备",
+        "专用于电动垂直起降航空器（eVTOL）起降、停靠、能源补给与应急保障的垂直起降场站。",
+    ),
+    "无人驾驶航空器（无人机）": (
+        "基础设施/设施装备",
+        "无机载驾驶员操作、依靠遥控或自主控制系统飞行的航空器（UAV/Drone）。",
+    ),
+}
+
+_CANONICAL_KG_ALIASES: dict[str, str] = {
+    "fato": "最终进近和起飞区（FATO）",
+    "最终进近和起飞区": "最终进近和起飞区（FATO）",
+    "最终进近和起飞区(fato)": "最终进近和起飞区（FATO）",
+    "最终进近和起飞区（fato）": "最终进近和起飞区（FATO）",
+    "tlof": "接地和离地区（TLOF）",
+    "接地和离地区": "接地和离地区（TLOF）",
+    "接地离地区": "接地和离地区（TLOF）",
+    "接地和离地区(tlof)": "接地和离地区（TLOF）",
+    "接地和离地区（tlof）": "接地和离地区（TLOF）",
+    "接地离地区(tlof)": "接地和离地区（TLOF）",
+    "接地离地区（tlof）": "接地和离地区（TLOF）",
+    "evtol起降场": "eVTOL垂直起降场",
+    "evtol垂直起降场": "eVTOL垂直起降场",
+    "电动垂直起降航空器（evtol）起降场": "eVTOL垂直起降场",
+    "电动垂直起降航空器(evtol)起降场": "eVTOL垂直起降场",
+    "低空垂直起降场": "低空垂直起降场",
+    "低空起降场（点）": "低空垂直起降场",
+    "低空起降场(点)": "低空垂直起降场",
+    "低空起降场": "低空垂直起降场",
+    "低空垂直起降设施": "低空垂直起降场",
+    "低空起降设施": "低空垂直起降场",
+    "起降场": "低空垂直起降场",
+    "垂直起降场": "低空垂直起降场",
+    "垂直起降场地": "低空垂直起降场",
+    "起降场地": "低空垂直起降场",
+    "evtol": "电动垂直起降航空器（eVTOL）",
+    "电动垂直起降航空器": "电动垂直起降航空器（eVTOL）",
+    "电动垂直起降飞行器": "电动垂直起降航空器（eVTOL）",
+    "无人机": "无人驾驶航空器（无人机）",
+    "无人驾驶航空器": "无人驾驶航空器（无人机）",
+    "民用无人驾驶航空器": "无人驾驶航空器（无人机）",
+    "uav": "无人驾驶航空器（无人机）",
+}
+
+_RELATION_CANONICAL_MAP: dict[str, str] = {
+    "包括": "包含",
+    "涵盖": "包含",
+    "设有": "包含",
+    "含有": "包含",
+    "组成": "构成",
+    "组成部分": "构成",
+    "服务于": "服务",
+    "服务对象": "服务",
+    "面向": "服务",
+    "配备": "配置",
+    "设置": "配置",
+    "配有": "配置",
+    "安装": "配置",
+    "关联": "相关",
+    "有关": "相关",
+    "要求": "约束",
+    "需满足": "满足",
+    "符合": "满足",
+    "遵循": "依据",
+    "参考": "依据",
+    "基于": "依据",
+    "位于": "部署于",
+    "布设于": "部署于",
+    "支撑": "支持",
+    "保障": "支持",
+}
+
+_HALLUCINATED_DEF_RE = re.compile(
+    r"Flight\s+Area\s+Take-?Off|Takeoff\s+and\s+Landing\s+Operating\s+Field",
+    re.IGNORECASE,
+)
+_INFRA_NAME_RE = re.compile(
+    r"(?:起降场|起降点|起降枢纽|起降基地|起降平台|停机坪|机坪|机巢|低空机站|通用机场|安全网|安全区|安全防护设施|"
+    r"消防|灭火|救援器材|充电|充放电|供电|照明|标识|标志|风向标|"
+    r"通信设备|导航设备|监视设备|通信导航|监视设施|气象设施|气象设备|感知设备|雷达|ADS-B|候机|航站楼|基础设施|FATO|TLOF|Vertiport|eVTOL|无人机|航空器|跑道|滑行道|机位|机库)",
+    re.IGNORECASE,
+)
+_STRICT_EQUIP_RE = re.compile(
+    r"(?:风向标|通信设备|导航设备|监视设备|低空机站|通用机场|安全防护设施|充放电设施|消防设备|救援器材|安全网|起降场|起降点|起降枢纽|FATO|TLOF)",
+    re.IGNORECASE,
+)
+_ORG_POLICY_NAME_RE = re.compile(r"(?:行业协会|协会|委员会|管理局|监管机构)$")
+_ACTIVITY_NAME_RE = re.compile(
+    r"(?:城市通勤|通勤|应急救援|低空物流|物流配送|医疗物资|医疗救护|医疗运输|空中游览|文旅观光|公共安全|巡检|飞行活动|低空出行|载货运输|载人运输|低空运输|无人机配送)",
+    re.IGNORECASE,
+)
+_CONSTRUCTION_SCAFFOLD_RE = re.compile(r"高处作业|防护栏杆|密目式安全立网|挡脚板|安全平网|脚手架|临边作业|洞口作业")
+_AVIATION_QUERY_RE = re.compile(r"起降|FATO|TLOF|净空|无人机|eVTOL|低空|vertiport|安全区|退距", re.I)
+_INDICATOR_NAME_RE = re.compile(
+    r"(?:可用性|可达性|覆盖率|密度|坡度|尺寸|宽度|高度|距离|承载力|噪声|声级|分贝|功率|容量|收益率|利率|指数|指标|比例|比率|"
+    r"equity|accessibility|availability|demand|radius|capacity|noise|metric|indicator|index|ratio|rate|score)",
+    re.IGNORECASE,
+)
+
+# Universal domain-agnostic ontology arbitration patterns driven by entity description head-nouns
+_DESC_RISK_RE = re.compile(
+    r"(?:灾害|风险|灾情|极端|内涝|洪涝|暴雨|高温|热岛|干旱|污染|地震|滑坡|台风|故障|事故|隐患|危机|灾害链|"
+    r"\b(?:hazard|disaster|risk|flood|heat\s+island|pollution|earthquake|extreme|failure|crisis|drought)\b)",
+    re.IGNORECASE,
+)
+_DESC_METRIC_RE = re.compile(
+    r"(?:评价指标|评估指标|财务指标|核心指标|绩效指标|指标|收益率|比率|比例|指数|得分|精度|准确率|召回率|"
+    r"\b(?:evaluation\s+metric|metric|indicator|return\s+on|index|ratio|rate|score|accuracy|precision|recall)\b)",
+    re.IGNORECASE,
+)
+_DESC_DATASOURCE_RE = re.compile(
+    r"(?:数据|影像|遥感|矢量|栅格|点云|数据库|语料|数据集|监测网|传感器数据|清单数据|"
+    r"\b(?:dataset|database|data\s+source|imagery|remote\s+sensing|corpus|gis\s+data|satellite|census|survey\s+data)\b)",
+    re.IGNORECASE,
+)
+_DESC_MODEL_RE = re.compile(
+    r"(?:深度学习模型|机器学习模型|神经网络|空间模型|水动力模型|数值模型|计算模型|分析模型|算法|模型|建模方法|"
+    r"实验方法|扩增技术|检测技术|成像技术|基因编辑技术|分析技术|控制算法|技术|方法|机理|"
+    r"\b(?:neural\s+network|deep\s+learning|machine\s+learning|algorithm|architecture|model|simulation|"
+    r"parser|classifier|imaging\s+technique|technique|assay|protocol|method|methodology|reaction|amplification)\b)",
+    re.IGNORECASE,
+)
+_DESC_INFRA_RE = re.compile(
+    r"(?:基础设施|工程设施|绿地设施|储能设施|配套设施|公共设施|硬件设施|设备|装备|电站|电厂|场站|管网|铺装|装置|设施|"
+    r"\b(?:infrastructure|facility|facilities|station|equipment|plant|hardware|device|power\s+plant)\b)",
+    re.IGNORECASE,
+)
+_DESC_POLICY_RE = re.compile(
+    r"(?:开发模式|规划方法|规划策略|治理体系|评估体系|管理制度|政策体系|建设理念|政策|法规|条例|规范|规划|"
+    r"\b(?:planning\s+approach|development\s+mode|governance|policy|regulation|strategy|management\s+approach)\b)",
+    re.IGNORECASE,
+)
+_ACR_PAREN_RE = re.compile(r"^(?P<base>.+?)\s*[（(]\s*(?P<acr>[A-Za-z][A-Za-z0-9\-]{1,7})\s*[）)]$")
+_EN_PHRASE_SPAN_RE = re.compile(r"\b[A-Za-z][A-Za-z\-]+(?:\s+[A-Za-z][A-Za-z\-]+){1,6}\b")
+_ZH_IN_DESC_PAIR_RE = re.compile(
+    r"(?:(?P<en1>[A-Za-z][A-Za-z\-]+(?:\s+[A-Za-z][A-Za-z\-]+){1,6})\s*[（(,，]\s*(?P<zh1>[\u4e00-\u9fff]{2,12})\s*[）)]?|"
+    r"(?P<zh2>[\u4e00-\u9fff]{2,12})\s*[（(]\s*(?P<en2>[A-Za-z][A-Za-z\-]+(?:\s+[A-Za-z][A-Za-z\-]+){1,6})\s*[）)])"
+)
+
+
+def _extract_primary_acronym(name: str) -> str | None:
+    s = (name or "").strip()
+    m = _ACR_PAREN_RE.match(s)
+    if m:
+        cand = m.group("acr").strip()
+        if sum(1 for ch in cand if ch.isupper()) >= 2:
+            return cand
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9\-]{1,7}", s) and sum(1 for ch in s if ch.isupper()) >= 2:
+        return s
+    return None
+
+
+def verify_acronym_expansion_grounded(
+    name: str,
+    description: str,
+    source_text: str | None,
+) -> str:
+    """Domain-agnostic Grounded Acronym Guard:
+    When an acronym entity's description claims an English multi-word expansion matching its initialism
+    (e.g. `CIM -> City Internet Matrix`, `MRI -> Magnetic Radiation Index`), verify that the expansion
+    actually appears in the source document text; otherwise strip the hallucinated expansion!"""
+    desc = (description or "").strip()
+    if not desc or not source_text:
+        return desc
+    acr = _extract_primary_acronym(name)
+    if not acr:
+        return desc
+
+    src_norm = re.sub(r"[\s\-_/]+", " ", source_text).casefold()
+    src_words = set(re.findall(r"[a-z]{2,}", src_norm))
+
+    cleaned = desc
+    for m in list(_EN_PHRASE_SPAN_RE.finditer(desc)):
+        phrase = m.group(0).strip()
+        # Check if this phrase (or a prefix/suffix sub-phrase) is an expansion of `acr`
+        words = phrase.split()
+        matched_exp = ""
+        for i in range(len(words)):
+            for j in range(len(words), i + 1, -1):
+                sub = " ".join(words[i:j])
+                if matches_english_initialism(acr, sub):
+                    matched_exp = sub
+                    break
+            if matched_exp:
+                break
+        if not matched_exp:
+            continue
+        exp_norm = re.sub(r"[\s\-_/]+", " ", matched_exp).casefold()
+        exp_content = [
+            w for w in re.findall(r"[a-z]{2,}", exp_norm)
+            if w not in {"of", "and", "the", "for", "in", "on", "to", "with", "by", "at", "an"}
+        ]
+        grounded = (exp_norm in src_norm) or (
+            bool(exp_content) and sum(1 for w in exp_content if w in src_words) / len(exp_content) >= 0.75
+        )
+        if not grounded:
+            # Strip the hallucinated English expansion plus any immediately attached parenthetical Chinese gloss
+            cleaned = re.sub(
+                re.escape(matched_exp) + r"(?:\s*[（(][^（）()]{1,24}[）)])?",
+                "",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
+    if cleaned == desc:
+        return desc
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ，。,.;；:：()（）")
+    if not cleaned and desc:
+        return "原文未提供英文全称定义"
+    return cleaned
+
+
+def _infer_universal_entity_type(name: str, etype: str, desc: str) -> str:
+    """Domain-agnostic description-driven ontology arbitration across all 9 KG entity types."""
+    combined = f"{name} {desc}"
+    # 1. Enforce Risk & Spatial Data Source Invariants:
+    #    - Never retain '灾害/风险因子' without actual risk/hazard semantics
+    #    - Never retain '空间数据源' without actual data/imagery/dataset semantics
+    if etype == "灾害/风险因子" and not _DESC_RISK_RE.search(combined):
+        etype = "研究概念/理论"
+    if etype == "空间数据源" and not _DESC_DATASOURCE_RE.search(combined):
+        etype = "研究概念/理论"
+
+    # 2. High-confidence description/name cues (ordered by specificity)
+    if _DESC_RISK_RE.search(combined) and etype == "灾害/风险因子":
+        return "灾害/风险因子"
+    if _DESC_INFRA_RE.search(combined) and not _DESC_MODEL_RE.search(desc):
+        if etype in {"研究方法/空间模型", "空间数据源", "地理区域/案例地", "灾害/风险因子", "研究概念/理论"}:
+            return "基础设施/设施装备"
+    if _DESC_METRIC_RE.search(combined) and not _DESC_POLICY_RE.search(desc):
+        if etype in {"研究概念/理论", "灾害/风险因子", "空间数据源"}:
+            return "评价指标"
+    if _DESC_MODEL_RE.search(combined) and not _DESC_INFRA_RE.search(combined):
+        if etype in {"空间数据源", "研究概念/理论", "地理区域/案例地", "灾害/风险因子"}:
+            return "研究方法/空间模型"
+    if _DESC_POLICY_RE.search(combined):
+        if etype in {"研究概念/理论", "灾害/风险因子", "空间数据源"}:
+            return "政策/规划策略"
+    return etype
+
+
+def canonical_kg_entity_name(raw_name: str) -> str:
+    """Normalize whitespace/parens and map known synonym variants to one canonical KG entity name."""
+    cleaned = re.sub(r"\s+", " ", (raw_name or "")).strip()
+    if not cleaned:
+        return ""
+    # Remove stray spaces between ASCII and CJK (e.g. 'eVTOL 起降场' -> 'eVTOL起降场')
+    compact_key = re.sub(r"\s+", "", cleaned).replace("(", "（").replace(")", "）").casefold()
+    if compact_key in _CANONICAL_KG_ALIASES:
+        return _CANONICAL_KG_ALIASES[compact_key]
+    # Also collapse stray ASCII-CJK boundary space for consistent display
+    if any("\u4e00" <= ch <= "\u9fff" for ch in cleaned):
+        cleaned = re.sub(r"(?<=[A-Za-z0-9])\s+(?=[\u4e00-\u9fff])|(?<=[\u4e00-\u9fff])\s+(?=[A-Za-z0-9])", "", cleaned)
+    return cleaned
+
+
+def normalize_kg_relation_type(raw_rel: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (raw_rel or "")).strip()
+    return _RELATION_CANONICAL_MAP.get(cleaned, cleaned or "相关")
+
+
+def sanitize_kg_entity(
+    name: str,
+    entity_type: str,
+    description: str,
+    *,
+    source_text: str | None = None,
+) -> tuple[str, str, str]:
+    """Enforce canonical naming, grounded acronym verification, and universal description-driven ontology types."""
+    canon_name = canonical_kg_entity_name(name)
+    etype = _normalize_entity_type(entity_type)
+    desc = (description or "").strip()
+
+    if canon_name in _AUTHORITATIVE_KG_DEFS:
+        auth_type, auth_desc = _AUTHORITATIVE_KG_DEFS[canon_name]
+        if not desc or _HALLUCINATED_DEF_RE.search(desc) or len(desc) < 12:
+            desc = auth_desc
+        etype = auth_type
+    else:
+        if _HALLUCINATED_DEF_RE.search(desc):
+            desc = _HALLUCINATED_DEF_RE.sub("", desc).strip(" ，。,.;；()")
+        if source_text is not None:
+            desc = verify_acronym_expansion_grounded(canon_name, desc, source_text)
+        if _ORG_POLICY_NAME_RE.search(canon_name):
+            etype = "政策/规划策略"
+        elif _ACTIVITY_NAME_RE.search(canon_name) and etype in {"灾害/风险因子", "评价指标", "研究方法/空间模型", "空间数据源", "基础设施/设施装备"}:
+            etype = "应用场景/运行活动"
+        elif _STRICT_EQUIP_RE.search(canon_name):
+            etype = "基础设施/设施装备"
+        elif _INFRA_NAME_RE.search(canon_name) and etype in {"研究方法/空间模型", "空间数据源", "地理区域/案例地", "政策/规划策略", "灾害/风险因子"}:
+            etype = "基础设施/设施装备"
+        elif _INDICATOR_NAME_RE.search(canon_name) and etype == "灾害/风险因子":
+            etype = "评价指标"
+        else:
+            etype = _infer_universal_entity_type(canon_name, etype, desc)
+
+    return canon_name, etype, desc
 
 _INVALID_SECTION_RE = re.compile(
     r"^(?:#{1,6}\s*)?(?:(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[\.、\s]+)?(?:references|bibliography|works\s+cited|acknowledgements?|appendix|参\s*考\s*文\s*献|致\s*谢|附\s*录|作者简介)\b",
@@ -97,6 +419,13 @@ def _normalize_entity_type(raw_type: str | None) -> str:
     if cleaned in _ENTITY_TYPE_SET:
         return cleaned
     mapping = {
+        "设施": "基础设施/设施装备",
+        "装备": "基础设施/设施装备",
+        "基建": "基础设施/设施装备",
+        "场景": "应用场景/运行活动",
+        "应用": "应用场景/运行活动",
+        "运行": "应用场景/运行活动",
+        "活动": "应用场景/运行活动",
         "概念": "研究概念/理论",
         "理论": "研究概念/理论",
         "指标": "评价指标",
@@ -226,7 +555,11 @@ async def _call_llm_with_backoff(
     return ""
 
 
-def _parse_kg_json(raw: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _parse_kg_json(
+    raw: str,
+    *,
+    source_text: str | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     text = _THINK_TAG_RE.sub("", (raw or "")).strip()
     if not text:
         return [], []
@@ -269,17 +602,23 @@ def _parse_kg_json(raw: str) -> tuple[list[dict[str, str]], list[dict[str, str]]
         name = re.sub(r"\s+", " ", str(item.get("name") or "")).strip()
         if not (2 <= len(name) <= 120) or is_noise_academic_term(name):
             continue
-        etype = _normalize_entity_type(str(item.get("type") or item.get("entity_type") or ""))
-        desc = re.sub(r"\s+", " ", str(item.get("description") or "")).strip()[:600]
+        name, etype, desc = sanitize_kg_entity(
+            name,
+            str(item.get("type") or item.get("entity_type") or ""),
+            re.sub(r"\s+", " ", str(item.get("description") or "")).strip()[:600],
+            source_text=source_text,
+        )
+        if not (2 <= len(name) <= 120) or is_noise_academic_term(name):
+            continue
         entities.append({"name": name, "entity_type": etype, "description": desc})
 
     relations: list[dict[str, str]] = []
     for item in data.get("relations") or []:
         if not isinstance(item, dict):
             continue
-        src = re.sub(r"\s+", " ", str(item.get("source") or "")).strip()
-        tgt = re.sub(r"\s+", " ", str(item.get("target") or "")).strip()
-        rel = re.sub(r"\s+", " ", str(item.get("relation") or item.get("relation_type") or "")).strip()
+        src = canonical_kg_entity_name(str(item.get("source") or ""))
+        tgt = canonical_kg_entity_name(str(item.get("target") or ""))
+        rel = normalize_kg_relation_type(str(item.get("relation") or item.get("relation_type") or ""))
         desc = re.sub(r"\s+", " ", str(item.get("description") or "")).strip()[:600]
         if src and tgt and rel and src.casefold() != tgt.casefold():
             relations.append({"source": src, "target": tgt, "relation_type": rel[:80], "description": desc})
@@ -294,10 +633,12 @@ async def _extract_chunk_kg(
     content: str,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     system_prompt = (
-        "你是城市韧性与空间规划领域的科研知识图谱抽取专家。请快速抽取核心学术概念、指标、模型与机理关系，仅输出合法 JSON。\n"
-        "实体类别限定为7类：研究概念/理论、评价指标、研究方法/空间模型、地理区域/案例地、空间数据源、政策/规划策略、灾害/风险因子。\n"
-        '格式：{"entities":[{"name":"实体名","type":"7类之一","description":"<=45字定义"}],'
-        '"relations":[{"source":"源实体","target":"目标实体","relation":"简短关系","description":"<=45字依据"}]}\n'
+        "你是城市韧性与空间规划、低空基础设施领域的科研知识图谱抽取专家。请快速抽取核心学术概念、设施装备、应用场景、指标、模型与机理关系，仅输出合法 JSON。\n"
+        "实体类别限定为9类：基础设施/设施装备、应用场景/运行活动、研究概念/理论、评价指标、研究方法/空间模型、地理区域/案例地、空间数据源、政策/规划策略、灾害/风险因子。\n"
+        "分类规则：起降场/FATO/TLOF/安全网/消防设施/充电设施/机巢/航空器 归入「基础设施/设施装备」；城市通勤/应急救援/低空物流/医疗运输 归入「应用场景/运行活动」；严禁将普通基础设施标为「研究方法/空间模型」或「空间数据源」，严禁将通勤或用地可用性标为「灾害/风险因子」。\n"
+        "定义红线：严禁凭空编造英文缩写全称（FATO 为 Final Approach and Take-Off area 最终进近和起飞区，TLOF 为 Touchdown and Lift-Off area 接地和离地区）；若原文未给出英文全称，仅据原文撰写中文定义。\n"
+        '格式：{"entities":[{"name":"实体名","type":"9类之一","description":"<=45字定义"}],'
+        '"relations":[{"source":"源实体","target":"目标实体","relation":"简短规范动词（如包含/构成/配置/服务/约束/影响/支持/部署于/依据）","description":"<=45字依据"}]}\n'
         "严格过滤：禁止抽取国家/行业/地方/团体/民航标准编号（如GB 50016、DB 43/T 2511—2022、T/SDTRB XXXX-2026、T/CCAATB 0062—2024、MH/T 5001、CCAR-117-R2）、图表与条款编号（如表4.2.2、图1.1、附录A、第X条）、纯数值单位（如30 min、12 h）、规范条文套话（如符合下列规定、现行国家标准、条文说明、强制性工程建设规范、XXXX）、法规/规范书名（如《...条例》、通用规范、可靠性鉴定标准、人民政府规章）、普通省市地名及政府部门名称（如山东省、深圳市、人民政府、公安机关）。\n"
         "要求：每段抽取6-10个高价值科研概念实体与8-12条核心关系，尽量构建概念间的连通关系网络，source/target必须严格匹配entities中的name。"
     )
@@ -312,7 +653,7 @@ async def _extract_chunk_kg(
         temperature=0.0,
         max_tokens=1200,
     )
-    return _parse_kg_json(raw)
+    return _parse_kg_json(raw, source_text=content)
 
 
 def _merge_id_list(existing: list[Any] | None, new_id: str) -> list[str]:
@@ -396,7 +737,9 @@ async def build_workspace_knowledge_graph(
     db: AsyncSession,
     workspace_id: uuid.UUID,
     doc_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
     force: bool = False,
+    auto_refine: bool = True,
     llm_client: LLMClient | None = None,
     embedding_client: EmbeddingClient | None = None,
     viewer_user_id: uuid.UUID | None = None,
@@ -413,6 +756,7 @@ async def build_workspace_knowledge_graph(
     docs = await load_analysis_documents(
         db,
         workspace_id,
+        project_id=project_id,
         scope_doc_ids=[doc_id] if doc_id else None,
         viewer_user_id=viewer_user_id,
         include_unapproved=include_unapproved,
@@ -647,6 +991,26 @@ async def build_workspace_knowledge_graph(
                     _embed_kg_entities_background(workspace_id, entity_ids)
                 )
 
+    if auto_refine and total_docs > 0 and llm_client is None:
+        try:
+            from .graph_ai import refine_knowledge_graph_with_ai
+
+            status_entry["current_doc_title"] = "正在执行 AI 实体消歧与关系精炼..."
+            status_entry["progress"] = 97.5
+            status_entry["updated_at"] = _now_utc()
+            await refine_knowledge_graph_with_ai(
+                db,
+                workspace_id,
+                project_id=project_id,
+                use_llm=True,
+                viewer_user_id=viewer_user_id,
+                include_unapproved=include_unapproved,
+                llm_client=client,
+                embedding_client=emb_client,
+            )
+        except Exception as exc:
+            logger.warning("构建后自动 AI 消歧精炼跳过: %s", exc)
+
     status_entry["status"] = "completed"
     status_entry["progress"] = 100.0
     status_entry["processed_docs"] = total_docs
@@ -693,13 +1057,21 @@ async def _embed_kg_entities_background(workspace_id: uuid.UUID, entity_ids: lis
 async def _run_kg_build_background(
     workspace_id: uuid.UUID,
     doc_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
     force: bool = False,
+    auto_refine: bool = True,
     viewer_user_id: uuid.UUID | None = None,
 ) -> None:
     try:
         async with SessionLocal() as db:
             await build_workspace_knowledge_graph(
-                db, workspace_id, doc_id=doc_id, force=force, viewer_user_id=viewer_user_id
+                db,
+                workspace_id,
+                doc_id=doc_id,
+                project_id=project_id,
+                force=force,
+                auto_refine=auto_refine,
+                viewer_user_id=viewer_user_id,
             )
     except Exception as exc:
         logger.exception("后台知识图谱构建失败 (workspace=%s): %s", workspace_id, exc)
@@ -714,7 +1086,9 @@ async def _run_kg_build_background(
 def start_kg_build_task(
     workspace_id: uuid.UUID,
     doc_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
     force: bool = False,
+    auto_refine: bool = True,
     viewer_user_id: uuid.UUID | None = None,
 ) -> KGBuildStatusOut:
     existing_task = _BUILD_TASKS.get(workspace_id)
@@ -734,7 +1108,12 @@ def start_kg_build_task(
         "updated_at": _now_utc(),
     }
     task = asyncio.create_task(_run_kg_build_background(
-        workspace_id, doc_id=doc_id, force=force, viewer_user_id=viewer_user_id
+        workspace_id,
+        doc_id=doc_id,
+        project_id=project_id,
+        force=force,
+        auto_refine=auto_refine,
+        viewer_user_id=viewer_user_id,
     ))
     _BUILD_TASKS[workspace_id] = task
     return get_kg_build_status(workspace_id)
@@ -745,6 +1124,246 @@ def get_kg_build_status(workspace_id: uuid.UUID) -> KGBuildStatusOut:
     if not entry:
         return KGBuildStatusOut(workspace_id=workspace_id, status="idle", progress=0.0)
     return KGBuildStatusOut(**entry)
+
+
+@dataclass
+class _CanonicalKGEntity:
+    id: uuid.UUID
+    name: str
+    entity_type: str
+    description: str
+    mention_count: int
+    source_doc_ids: list[str]
+    source_chunk_ids: list[str]
+    embedding: Any = None
+
+
+def _fold_canonical_entities(
+    raw_entities: list[KGEntity],
+    *,
+    source_text_by_doc: dict[str, str] | None = None,
+) -> tuple[list[_CanonicalKGEntity], dict[uuid.UUID, uuid.UUID]]:
+    """Domain-agnostic Union-Find entity folding:
+    1. Sanitizes every entity (with optional source-grounded acronym hallucination guard).
+    2. Computes equivalence classes across `Base（ACR）`, bare `Base`, bare `ACR`, and explicit
+       description-defined `ACR <-> 中文全称 / English Full Name` links (verified by initialism).
+    3. Within each equivalence class, folds Chinese variants + bare acronyms into ONE canonical
+       `中文全称（ACR）` node while keeping pure-English multi-word full-name nodes separate for
+       cross-lingual bridging, and unifies ontology types via component-level consensus."""
+    valid_items: list[tuple[KGEntity, str, str, str]] = []
+    for e in raw_entities:
+        src_txt: str | None = None
+        if source_text_by_doc is not None:
+            doc_parts = [source_text_by_doc[str(d)] for d in (e.source_doc_ids or []) if str(d) in source_text_by_doc]
+            src_txt = "\n".join(doc_parts) if doc_parts else "\n".join(source_text_by_doc.values())
+        cname, etype, desc = sanitize_kg_entity(e.name, e.entity_type, e.description or "", source_text=src_txt)
+        if not cname or is_noise_academic_term(cname):
+            continue
+        valid_items.append((e, cname, etype, desc))
+
+    if not valid_items:
+        return [], {}
+
+    n = len(valid_items)
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    def _norm_key_local(s: str) -> str:
+        return re.sub(r"[\s\-_()（）]+", "", (s or "").casefold())
+
+    def _is_bare_acr(s: str) -> bool:
+        st = (s or "").strip()
+        return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9\-]{1,7}", st) and sum(1 for ch in st if ch.isupper()) >= 2)
+
+    def _has_cjk_local(s: str) -> bool:
+        return any("\u4e00" <= ch <= "\u9fff" for ch in (s or ""))
+
+    # Extract equivalence keys per entity: exact norm name, parenthetical base & acronym, and description pairs
+    key_owner: dict[str, int] = {}
+    acr_indices: dict[str, list[int]] = {}
+    en_full_indices: list[tuple[int, str]] = []
+
+    def _register_key(k: str, idx: int) -> None:
+        if not k:
+            return
+        if k in key_owner:
+            _union(key_owner[k], idx)
+        else:
+            key_owner[k] = idx
+
+    for idx, (_e, cname, _etype, desc) in enumerate(valid_items):
+        _register_key(f"exact:{cname.casefold()}", idx)
+        m_paren = _ACR_PAREN_RE.match(cname)
+        if m_paren:
+            base = m_paren.group("base").strip()
+            acr = m_paren.group("acr").strip()
+            if base:
+                _register_key(f"base:{_norm_key_local(base)}", idx)
+            if sum(1 for ch in acr if ch.isupper()) >= 2:
+                ak = acr.casefold()
+                _register_key(f"acr:{ak}", idx)
+                acr_indices.setdefault(ak, []).append(idx)
+        elif _is_bare_acr(cname):
+            ak = cname.casefold()
+            _register_key(f"acr:{ak}", idx)
+            acr_indices.setdefault(ak, []).append(idx)
+            # Parse explicit Chinese/English equivalent inside description of bare acronym
+            for pm in _ZH_IN_DESC_PAIR_RE.finditer(desc):
+                zh_g = (pm.group("zh1") or pm.group("zh2") or "").strip()
+                en_g = (pm.group("en1") or pm.group("en2") or "").strip()
+                if zh_g and len(zh_g) >= 2:
+                    _register_key(f"base:{_norm_key_local(zh_g)}", idx)
+                if en_g and matches_english_initialism(cname, en_g):
+                    _register_key(f"en:{_norm_key_local(en_g)}", idx)
+        else:
+            _register_key(f"base:{_norm_key_local(cname)}", idx)
+            if not _has_cjk_local(cname) and " " in cname:
+                _register_key(f"en:{_norm_key_local(cname)}", idx)
+                en_full_indices.append((idx, cname))
+
+    # Also union English multi-word full names with matching acronym components (indexed by first letter
+    # so large KGs stay O(N) instead of O(|en_full| * |acronyms|)).
+    acr_by_first: dict[str, list[tuple[str, list[int]]]] = {}
+    for ak, idxs in acr_indices.items():
+        if ak:
+            acr_by_first.setdefault(ak[0], []).append((ak, idxs))
+    for idx, en_name in en_full_indices:
+        first_ch = en_name[0].lower() if en_name else ""
+        for ak, idxs in acr_by_first.get(first_ch, ()):
+            if matches_english_initialism(ak, en_name):
+                _union(idxs[0], idx)
+
+    # Group indices by Union-Find component
+    comp_map: dict[int, list[int]] = {}
+    for idx in range(n):
+        comp_map.setdefault(_find(idx), []).append(idx)
+
+    merged: list[_CanonicalKGEntity] = []
+    id_remap: dict[uuid.UUID, uuid.UUID] = {}
+
+    for comp_indices in comp_map.values():
+        # Component-level ontology consensus using combined evidence from all equivalent mentions
+        comp_items = [valid_items[i] for i in comp_indices]
+        combined_desc = "；".join(d for _, _, _, d in comp_items if d)
+        combined_name = " ".join(cn for _, cn, _, _ in comp_items)
+        # Prefer authoritative type if any member is authoritative
+        auth_type = next((_AUTHORITATIVE_KG_DEFS[cn][0] for _, cn, _, _ in comp_items if cn in _AUTHORITATIVE_KG_DEFS), None)
+        if auth_type:
+            consensus_type = auth_type
+        else:
+            specific_types = [
+                _infer_universal_entity_type(cn, et, d)
+                for _, cn, et, d in comp_items
+            ]
+            # Pick non-generic type supported by combined component description
+            non_generic = [t for t in specific_types if t != "研究概念/理论"]
+            if non_generic:
+                # Re-arbitrate against combined description so infrastructure/metric/model/policy wins consistently
+                base_pick = max(set(non_generic), key=non_generic.count)
+                consensus_type = _infer_universal_entity_type(combined_name, base_pick, combined_desc)
+            else:
+                consensus_type = _infer_universal_entity_type(combined_name, "研究概念/理论", combined_desc)
+
+        # Split component into:
+        #   - zh_plus_acr_bucket: all CJK-containing entities + bare acronyms (when CJK exists in this component)
+        #   - en_full_bucket: pure-English multi-word full-name entities (kept separate for cross-lingual bridging!)
+        has_any_zh = any(_has_cjk_local(cn) for _, cn, _, _ in comp_items)
+        zh_bucket: list[tuple[KGEntity, str, str, str]] = []
+        en_bucket: list[tuple[KGEntity, str, str, str]] = []
+        for item in comp_items:
+            _e, cn, _et, _d = item
+            if _has_cjk_local(cn):
+                zh_bucket.append(item)
+            elif _is_bare_acr(cn) and has_any_zh:
+                zh_bucket.append(item)
+            else:
+                en_bucket.append(item)
+
+        def _emit_bucket(bucket: list[tuple[KGEntity, str, str, str]], *, is_zh_bucket: bool) -> None:
+            if not bucket:
+                return
+            # Choose canonical display name
+            if is_zh_bucket:
+                # Prefer explicit `中文全称（ACR）` > authoritative > longest clean Chinese name + mined acronym
+                auth_name = next((cn for _, cn, _, _ in bucket if cn in _AUTHORITATIVE_KG_DEFS), None)
+                if auth_name:
+                    chosen_name = auth_name
+                else:
+                    paren_names = [cn for _, cn, _, _ in bucket if _ACR_PAREN_RE.match(cn)]
+                    if paren_names:
+                        chosen_name = max(paren_names, key=len)
+                    else:
+                        zh_names = [cn for _, cn, _, _ in bucket if _has_cjk_local(cn)]
+                        acrs = [cn for _, cn, _, _ in bucket if _is_bare_acr(cn)]
+                        base_zh = max(zh_names, key=len) if zh_names else bucket[0][1]
+                        chosen_name = f"{base_zh}（{acrs[0]}）" if (acrs and acrs[0] not in base_zh) else base_zh
+            else:
+                # Pure English bucket: prefer multi-word full name over bare acronym
+                en_multi = [cn for _, cn, _, _ in bucket if " " in cn]
+                chosen_name = max(en_multi, key=len) if en_multi else bucket[0][1]
+
+            bucket.sort(
+                key=lambda tup: (
+                    1 if tup[1] == chosen_name else 0,
+                    len(tup[0].source_doc_ids or []),
+                    tup[0].mention_count or 1,
+                    1 if tup[0].__dict__.get("embedding") is not None else 0,
+                ),
+                reverse=True,
+            )
+            primary = bucket[0][0]
+            best_desc = bucket[0][3]
+            doc_ids: list[str] = []
+            chunk_ids: list[str] = []
+            seen_docs: set[str] = set()
+            seen_chunks: set[str] = set()
+            total_mentions = 0
+            best_emb = primary.__dict__.get("embedding")
+            for m, _cn, _et, m_desc in bucket:
+                id_remap[m.id] = primary.id
+                total_mentions += int(m.mention_count or 1)
+                if len(m_desc) > len(best_desc) and not _HALLUCINATED_DEF_RE.search(m_desc):
+                    best_desc = m_desc
+                m_emb = m.__dict__.get("embedding")
+                if best_emb is None and m_emb is not None:
+                    best_emb = m_emb
+                for d in m.source_doc_ids or []:
+                    ds = str(d)
+                    if ds not in seen_docs:
+                        seen_docs.add(ds)
+                        doc_ids.append(ds)
+                for c in m.source_chunk_ids or []:
+                    cs = str(c)
+                    if cs not in seen_chunks:
+                        seen_chunks.add(cs)
+                        chunk_ids.append(cs)
+            merged.append(
+                _CanonicalKGEntity(
+                    id=primary.id,
+                    name=chosen_name,
+                    entity_type=consensus_type,
+                    description=best_desc,
+                    mention_count=total_mentions,
+                    source_doc_ids=doc_ids,
+                    source_chunk_ids=chunk_ids,
+                    embedding=best_emb,
+                )
+            )
+
+        _emit_bucket(zh_bucket, is_zh_bucket=True)
+        _emit_bucket(en_bucket, is_zh_bucket=False)
+
+    return merged, id_remap
 
 
 async def get_workspace_knowledge_graph(
@@ -770,22 +1389,53 @@ async def get_workspace_knowledge_graph(
         include_unapproved=include_unapproved,
     )
     all_entities, all_relations = await _load_current_graph(
-        db, workspace_id, {str(doc.id) for doc in docs}, include_embeddings=True
+        db, workspace_id, {str(doc.id) for doc in docs}, include_embeddings=False
     )
 
     # Academic noise filtering happens after source authorization for nodes and edges.
-    clean_entities = [e for e in all_entities if include_noise or not is_noise_academic_term(e.name)]
-    if not clean_entities and project_id is None and not exclude_doc_ids:
-        clean_entities = all_entities
+    clean_raw = [e for e in all_entities if include_noise or not is_noise_academic_term(e.name)]
+    if not clean_raw and project_id is None and not exclude_doc_ids:
+        clean_raw = all_entities
 
-    type_counts: dict[str, int] = {}
+    # Fold synonymous/whitespace-duplicate entities into canonical nodes and remap edges
+    clean_entities, id_remap = _fold_canonical_entities(clean_raw)
+
     doc_ids_set: set[str] = set()
-    entity_by_id: dict[uuid.UUID, KGEntity] = {}
+    entity_by_id: dict[uuid.UUID, _CanonicalKGEntity] = {}
     for ent in clean_entities:
         entity_by_id[ent.id] = ent
-        type_counts[ent.entity_type] = type_counts.get(ent.entity_type, 0) + 1
-        for did in ent.source_doc_ids or []:
-            doc_ids_set.add(str(did))
+        for did in ent.source_doc_ids:
+            doc_ids_set.add(did)
+
+    # Remap, normalize predicates, and deduplicate parallel edges
+    merged_rel_map: dict[tuple[uuid.UUID, uuid.UUID, str], dict[str, Any]] = {}
+    for r in all_relations:
+        src_id = id_remap.get(r.source_entity_id)
+        tgt_id = id_remap.get(r.target_entity_id)
+        if not src_id or not tgt_id or src_id == tgt_id:
+            continue
+        rel_type = normalize_kg_relation_type(r.relation_type)
+        key = (src_id, tgt_id, rel_type)
+        cur = merged_rel_map.get(key)
+        if cur is None:
+            merged_rel_map[key] = {
+                "id": r.id,
+                "source_entity_id": src_id,
+                "target_entity_id": tgt_id,
+                "relation_type": rel_type,
+                "description": (r.description or "").strip(),
+                "weight": float(r.weight or 1.0),
+                "source_doc_ids": list(dict.fromkeys(str(x) for x in (r.source_doc_ids or []))),
+            }
+        else:
+            cur["weight"] += float(r.weight or 1.0)
+            if len(r.description or "") > len(cur["description"]):
+                cur["description"] = (r.description or "").strip()
+            for x in r.source_doc_ids or []:
+                xs = str(x)
+                if xs not in cur["source_doc_ids"]:
+                    cur["source_doc_ids"].append(xs)
+    canonical_relations = list(merged_rel_map.values())
 
     filtered_entities = list(clean_entities)
     if entity_type and entity_type.strip():
@@ -803,10 +1453,11 @@ async def get_workspace_knowledge_graph(
     #    and select the top connected core backbone (default <= 120 nodes) so massive corpora stay crisp & connected.
     cand_ids = {e.id for e in filtered_entities}
     deg_counter: dict[uuid.UUID, int] = {e.id: 0 for e in filtered_entities}
-    for r in all_relations:
-        if r.source_entity_id in cand_ids and r.target_entity_id in cand_ids and r.source_entity_id != r.target_entity_id:
-            deg_counter[r.source_entity_id] = deg_counter.get(r.source_entity_id, 0) + 1
-            deg_counter[r.target_entity_id] = deg_counter.get(r.target_entity_id, 0) + 1
+    for r in canonical_relations:
+        s_id, t_id = r["source_entity_id"], r["target_entity_id"]
+        if s_id in cand_ids and t_id in cand_ids and s_id != t_id:
+            deg_counter[s_id] = deg_counter.get(s_id, 0) + 1
+            deg_counter[t_id] = deg_counter.get(t_id, 0) + 1
 
     # Also compute chunk co-occurrence signal for ranking
     chunk_members: dict[str, list[uuid.UUID]] = {}
@@ -816,12 +1467,16 @@ async def get_workspace_knowledge_graph(
 
     effective_max = max(20, min(300, int(max_nodes)))
     if len(filtered_entities) > effective_max and not (q and q.strip()):
-        def _backbone_score(ent: KGEntity) -> tuple[int, float]:
+        multi_doc_corpus = len(docs) >= 10
+
+        def _backbone_score(ent: _CanonicalKGEntity) -> tuple[int, float]:
             deg = deg_counter.get(ent.id, 0)
             mentions = ent.mention_count or 1
             docs_cov = len(ent.source_doc_ids or [])
             has_conn = 1 if deg > 0 else 0
-            return (has_conn, deg * 2.5 + math.log1p(mentions) * 2.0 + docs_cov * 2.2)
+            # Mildly penalize isolated single-doc off-topic entities in large multi-doc workspaces
+            single_doc_factor = 0.45 if (multi_doc_corpus and docs_cov <= 1) else 1.0
+            return (has_conn, (deg * 2.5 + math.log1p(mentions) * 2.0 + docs_cov * 3.0) * single_doc_factor)
 
         filtered_entities.sort(key=_backbone_score, reverse=True)
         filtered_entities = filtered_entities[:effective_max]
@@ -832,37 +1487,49 @@ async def get_workspace_knowledge_graph(
     # Explicit LLM-extracted relations within the selected core backbone
     filtered_edges = [
         r
-        for r in all_relations
-        if r.source_entity_id in node_ids and r.target_entity_id in node_ids and r.source_entity_id != r.target_entity_id
+        for r in canonical_relations
+        if r["source_entity_id"] in node_ids and r["target_entity_id"] in node_ids and r["source_entity_id"] != r["target_entity_id"]
     ]
     existing_undirected: set[tuple[str, str]] = set()
     for r in filtered_edges:
-        u, v = str(r.source_entity_id), str(r.target_entity_id)
+        u, v = str(r["source_entity_id"]), str(r["target_entity_id"])
         existing_undirected.add((u, v) if u < v else (v, u))
 
     edges: list[KGEdgeOut] = [
         KGEdgeOut(
-            id=r.id,
-            source_entity_id=r.source_entity_id,
-            target_entity_id=r.target_entity_id,
-            source_name=entity_by_id[r.source_entity_id].name if r.source_entity_id in entity_by_id else "",
-            target_name=entity_by_id[r.target_entity_id].name if r.target_entity_id in entity_by_id else "",
-            relation_type=r.relation_type,
-            description=r.description or "",
-            weight=float(r.weight or 1.0),
-            source_doc_ids=[str(x) for x in (r.source_doc_ids or [])],
+            id=r["id"],
+            source_entity_id=r["source_entity_id"],
+            target_entity_id=r["target_entity_id"],
+            source_name=entity_by_id[r["source_entity_id"]].name if r["source_entity_id"] in entity_by_id else "",
+            target_name=entity_by_id[r["target_entity_id"]].name if r["target_entity_id"] in entity_by_id else "",
+            relation_type=r["relation_type"],
+            description=r["description"],
+            weight=round(float(r["weight"]), 2),
+            source_doc_ids=r["source_doc_ids"][:10],
         )
         for r in filtered_edges
     ]
 
     # 3. Synthesize scientific Cross-Language Semantic Bridges (ZH <-> EN, keeping nodes separate!)
+    # Fetch 1024-dim embeddings ONLY for the <=120 selected core nodes instead of all 4,000+ workspace entities!
     embeddings_map: dict[str, list[float]] = {}
-    for e in filtered_entities:
-        if e.embedding is not None:
+    selected_entity_uuids = [e.id for e in filtered_entities]
+    if selected_entity_uuids:
+        emb_rows = (
+            await db.execute(
+                select(KGEntity.id, KGEntity.embedding).where(
+                    KGEntity.id.in_(selected_entity_uuids),
+                    KGEntity.embedding.is_not(None),
+                )
+            )
+        ).all()
+        for eid, emb in emb_rows:
+            if emb is None:
+                continue
             try:
-                vec = [float(x) for x in list(e.embedding)]
+                vec = [float(x) for x in list(emb)]
                 if vec:
-                    embeddings_map[str(e.id)] = vec
+                    embeddings_map[str(eid)] = vec
             except TypeError:
                 pass
 
@@ -872,6 +1539,7 @@ async def get_workspace_knowledge_graph(
         {str(e.id): e.name for e in filtered_entities},
         embeddings_map,
         0.76,
+        {str(e.id): e.description or "" for e in filtered_entities},
     )
     for u_str, v_str, bw in bilingual_bridges:
         pair = (u_str, v_str) if u_str < v_str else (v_str, u_str)
@@ -944,13 +1612,36 @@ async def get_workspace_knowledge_graph(
             )
         )
 
-    # 5. Drop residual isolated singletons (degree == 0) when we have a healthy connected backbone
+    # 5. Drop residual isolated singletons (degree == 0) and tiny single-doc off-topic islands in large corpora
     connected_node_strs: set[str] = set()
     for edge in edges:
         connected_node_strs.add(str(edge.source_entity_id))
         connected_node_strs.add(str(edge.target_entity_id))
     if len(connected_node_strs) >= 8 and not (q and q.strip()):
         filtered_entities = [e for e in filtered_entities if str(e.id) in connected_node_strs]
+
+    if len(docs) >= 10 and len(filtered_entities) >= 30 and not (q and q.strip()):
+        import networkx as nx
+
+        tmp_g = nx.Graph()
+        for e in filtered_entities:
+            tmp_g.add_node(str(e.id))
+        for edge in edges:
+            tmp_g.add_edge(str(edge.source_entity_id), str(edge.target_entity_id))
+        comps = sorted(nx.connected_components(tmp_g), key=len, reverse=True)
+        if comps and len(comps[0]) >= 25:
+            kept_comp_nodes: set[str] = set(comps[0])
+            ent_str_map = {str(e.id): e for e in filtered_entities}
+            for comp in comps[1:]:
+                comp_docs = {d for nid in comp if nid in ent_str_map for d in ent_str_map[nid].source_doc_ids}
+                # Keep secondary components only if they span >= 2 documents or >= 8 entities
+                if len(comp_docs) >= 2 or len(comp) >= 8:
+                    kept_comp_nodes.update(comp)
+            filtered_entities = [e for e in filtered_entities if str(e.id) in kept_comp_nodes]
+            edges = [
+                ed for ed in edges
+                if str(ed.source_entity_id) in kept_comp_nodes and str(ed.target_entity_id) in kept_comp_nodes
+            ]
 
     # 6. Run VOSviewer/GraphRAG-style macro Louvain community detection off the main event loop
     analytics = await asyncio.to_thread(
@@ -965,6 +1656,51 @@ async def get_workspace_knowledge_graph(
         ],
         7,
     )
+
+    # Populate Dunning LLR labels on KG communities & compute exact type_counts over displayed nodes
+    node_chunk_map: dict[str, set[str]] = {
+        str(e.id): set(e.source_chunk_ids or e.source_doc_ids or [str(e.id)])
+        for e in filtered_entities
+    }
+    all_unit_ids: set[str] = set().union(*node_chunk_map.values()) if node_chunk_map else set()
+    node_label_map: dict[str, str] = {str(e.id): e.name for e in filtered_entities}
+    comm_members: dict[int, list[str]] = {}
+    comm_units: dict[int, set[str]] = {}
+    for e in filtered_entities:
+        cid_num = analytics.node_metrics[str(e.id)]["community_id"]
+        comm_members.setdefault(cid_num, []).append(str(e.id))
+        comm_units.setdefault(cid_num, set()).update(node_chunk_map[str(e.id)])
+
+    enriched_communities: list[KGCommunityOut] = []
+    llr_label_map: dict[int, str] = {}
+    for comm in analytics.communities:
+        llr_ranked = rank_cluster_llr_terms(
+            cluster_unit_ids=comm_units.get(comm.id, set()),
+            all_unit_ids=all_unit_ids,
+            term_units_map=node_chunk_map,
+            term_labels=node_label_map,
+            candidate_keys=comm_members.get(comm.id, []),
+            top_k=6,
+        )
+        top_llr_name = llr_ranked[0].term if llr_ranked else (comm.hub_entity or comm.label)
+        llr_lbl = f"#{comm.id} {top_llr_name}"
+        llr_label_map[comm.id] = llr_lbl
+        enriched_communities.append(
+            KGCommunityOut(
+                id=comm.id,
+                label=comm.label,
+                size=comm.size,
+                hub_entity=comm.hub_entity,
+                dominant_type=comm.dominant_type,
+                top_entities=comm.top_entities,
+                llr_label=llr_lbl,
+                top_llr_terms=[LLRTermOut(term=s.term, llr=s.llr, p_value=s.p_value) for s in llr_ranked],
+            )
+        )
+
+    type_counts: dict[str, int] = {}
+    for e in filtered_entities:
+        type_counts[e.entity_type] = type_counts.get(e.entity_type, 0) + 1
 
     nodes = [
         KGNodeOut(
@@ -981,7 +1717,10 @@ async def get_workspace_knowledge_graph(
             betweenness=analytics.node_metrics[str(e.id)]["betweenness"],
             k_core=analytics.node_metrics[str(e.id)]["k_core"],
             community_id=analytics.node_metrics[str(e.id)]["community_id"],
-            community_label=analytics.node_metrics[str(e.id)]["community_label"],
+            community_label=llr_label_map.get(
+                analytics.node_metrics[str(e.id)]["community_id"],
+                analytics.node_metrics[str(e.id)]["community_label"],
+            ),
             tier=analytics.node_metrics[str(e.id)]["tier"],
         )
         for e in filtered_entities
@@ -990,18 +1729,75 @@ async def get_workspace_knowledge_graph(
     return KnowledgeGraphOut(
         nodes=nodes,
         edges=edges,
-        communities=analytics.communities,
+        communities=enriched_communities,
         stats=KGStatsOut(
             entity_count=len(nodes),
             relation_count=len(edges),
             type_counts=type_counts,
             doc_coverage=len(doc_ids_set),
+            total_docs=len(docs),
+            uncovered_docs=max(0, len(docs) - len(doc_ids_set)),
             community_count=analytics.community_count,
             modularity_q=analytics.modularity_q,
             density=analytics.density,
             avg_clustering=analytics.avg_clustering,
         ),
     )
+
+
+def score_kg_entities_lexically(
+    query: str,
+    entities: list[Any],
+    *,
+    top_k: int = 8,
+    exclude_ids: set[Any] | None = None,
+) -> list[tuple[Any, float]]:
+    """Bilingual lexical scoring for KG entities using CJK n-grams + folded ASCII tokens + IDF weighting."""
+    cleaned = (query or "").strip()
+    if not cleaned or not entities:
+        return []
+    q_lower = cleaned.casefold()
+    q_terms = tokenize_bilingual(cleaned, for_query=True)
+    if not q_terms:
+        q_terms = [t for t in re.split(r"[\s,，。；;、]+", q_lower) if len(t) >= 2]
+    q_term_set = set(q_terms)
+    skip = exclude_ids or set()
+
+    # Compute IDF weights over entity haystacks so rare distinguishing terms beat ubiquitous boilerplate
+    n_ents = max(1, len(entities))
+    df: dict[str, int] = {}
+    hay_cache: list[tuple[Any, str, str]] = []
+    for ent in entities:
+        eid = getattr(ent, "id", None)
+        if eid in skip:
+            continue
+        name_low = (getattr(ent, "name", "") or "").casefold()
+        desc_low = (getattr(ent, "description", "") or "").casefold()
+        hay = f"{name_low} {desc_low}"
+        hay_cache.append((ent, name_low, desc_low))
+        for tok in q_term_set:
+            if tok in hay:
+                df[tok] = df.get(tok, 0) + 1
+
+    scored: list[tuple[Any, float]] = []
+    for ent, name_low, desc_low in hay_cache:
+        score = 0.0
+        if name_low and name_low in q_lower:
+            score += 4.5 + min(2.0, len(name_low) * 0.25)
+        for tok in q_term_set:
+            idf = math.log((n_ents + 1.5) / (df.get(tok, 0) + 0.5)) + 0.5
+            if tok in name_low:
+                score += 1.6 * idf
+            elif tok in desc_low:
+                score += 0.85 * idf
+        if score > 0.0:
+            scored.append((ent, score))
+
+    scored.sort(
+        key=lambda pair: (pair[1], getattr(pair[0], "mention_count", 1) or 1),
+        reverse=True,
+    )
+    return scored[:top_k]
 
 
 async def query_knowledge_graph_context(
@@ -1094,85 +1890,138 @@ async def query_knowledge_graph_context(
     # Lexical fallback / supplement if vector search yielded too few hits
     if len(scored_entities) < top_k:
         seen_ids = {ent.id for ent, _ in scored_entities}
-        q_lower = cleaned.casefold()
-        tokens = [t for t in re.split(r"[\s,，。；;、]+", q_lower) if len(t) >= 2]
-        lex_hits: list[tuple[KGEntity, float]] = []
-        for ent in entities:
-            if ent.id in seen_ids:
-                continue
-            hay = f"{ent.name} {ent.description}".casefold()
-            score = 0.0
-            if ent.name.casefold() in q_lower:
-                score += 2.0
-            for tok in tokens:
-                if tok in hay:
-                    score += 1.0
-            if score > 0:
-                lex_hits.append((ent, score))
-        lex_hits.sort(key=lambda pair: (pair[1], pair[0].mention_count or 1), reverse=True)
-        scored_entities.extend(lex_hits[: max(0, top_k - len(scored_entities))])
+        lex_hits = score_kg_entities_lexically(
+            cleaned,
+            entities,
+            top_k=max(0, top_k - len(scored_entities)),
+            exclude_ids=seen_ids,
+        )
+        scored_entities.extend(lex_hits)
 
     if not scored_entities:
         return {"entities": [], "relations": [], "summary_text": ""}
 
-    seed_entities = [ent for ent, _ in scored_entities[:top_k]]
+    # Deduplicate seed entities by canonical name so FATO/TLOF never appear 3 times in one GraphRAG block
+    is_aviation_q = bool(_AVIATION_QUERY_RE.search(cleaned))
+    seed_entities: list[KGEntity] = []
+    seen_canon_names: set[str] = set()
+    seed_score_map: dict[uuid.UUID, float] = {}
+    for ent, sc in scored_entities:
+        cname, _, desc_s = sanitize_kg_entity(ent.name, ent.entity_type, ent.description or "")
+        if is_aviation_q and _CONSTRUCTION_SCAFFOLD_RE.search(f"{cname} {desc_s}"):
+            continue
+        ck = cname.casefold()
+        if ck in seen_canon_names:
+            continue
+        seen_canon_names.add(ck)
+        seed_entities.append(ent)
+        seed_score_map[ent.id] = float(sc)
+        if len(seed_entities) >= top_k:
+            break
     seed_ids = {ent.id for ent in seed_entities}
 
-    # Expand through the authorized relation set. Hidden edges cannot affect top-k selection.
-    hop1_rels = [
+    # Expand through the authorized relation set, ranking by QUERY RELEVANCE instead of arbitrary hub order
+    all_ent_by_id: dict[uuid.UUID, KGEntity] = {e.id: e for e in entities}
+    q_terms = {t for t in tokenize_bilingual(cleaned, for_query=True) if len(t) >= 2}
+
+    cand_rels = [
         rel for rel in relations if rel.source_entity_id in seed_ids or rel.target_entity_id in seed_ids
-    ][:24]
-    neighbor_ids = set(seed_ids)
-    for rel in hop1_rels:
-        neighbor_ids.update((rel.source_entity_id, rel.target_entity_id))
-
-    extra_ids = neighbor_ids - seed_ids
-    hop2_rels = [
-        rel for rel in relations if rel.source_entity_id in extra_ids or rel.target_entity_id in extra_ids
-    ][:12]
-    for rel in hop2_rels:
-        neighbor_ids.update((rel.source_entity_id, rel.target_entity_id))
-
-    all_rel_map: dict[uuid.UUID, KGRelation] = {r.id: r for r in [*hop1_rels, *hop2_rels]}
-    rel_list = list(all_rel_map.values())[:24]
-
-    ent_map: dict[uuid.UUID, KGEntity] = {e.id: e for e in entities if e.id in neighbor_ids}
-
-    entity_dicts = [
-        {
-            "id": str(ent.id),
-            "name": ent.name,
-            "entity_type": ent.entity_type,
-            "description": ent.description or "",
-            "mention_count": ent.mention_count or 1,
-            "source_doc_ids": [str(x) for x in (ent.source_doc_ids or [])],
-        }
-        for ent in seed_entities
-    ]
-    relation_dicts = [
-        {
-            "id": str(rel.id),
-            "source": ent_map[rel.source_entity_id].name if rel.source_entity_id in ent_map else "",
-            "target": ent_map[rel.target_entity_id].name if rel.target_entity_id in ent_map else "",
-            "relation_type": rel.relation_type,
-            "description": rel.description or "",
-            "weight": float(rel.weight or 1.0),
-        }
-        for rel in rel_list
-        if rel.source_entity_id in ent_map and rel.target_entity_id in ent_map
     ]
 
+    def _rel_relevance(rel: KGRelation) -> float:
+        src_e = all_ent_by_id.get(rel.source_entity_id)
+        tgt_e = all_ent_by_id.get(rel.target_entity_id)
+        if not src_e or not tgt_e:
+            return -1.0
+        both_seed = 3.5 if (rel.source_entity_id in seed_ids and rel.target_entity_id in seed_ids) else 0.0
+        hay = f"{src_e.name} {tgt_e.name} {rel.relation_type} {rel.description or ''}".casefold()
+        term_hits = sum(1 for t in q_terms if t in hay)
+        seed_boost = max(seed_score_map.get(rel.source_entity_id, 0.0), seed_score_map.get(rel.target_entity_id, 0.0))
+        return both_seed + term_hits * 1.8 + min(2.0, float(rel.weight or 1.0) * 0.4) + seed_boost
+
+    scored_rels = sorted(cand_rels, key=_rel_relevance, reverse=True)
+    # Deduplicate canonical (src_name, tgt_name) pairs and normalize predicates
+    relation_dicts: list[dict[str, Any]] = []
+    seen_rel_pairs: set[tuple[str, str]] = set()
+    for rel in scored_rels:
+        src_e = all_ent_by_id.get(rel.source_entity_id)
+        tgt_e = all_ent_by_id.get(rel.target_entity_id)
+        if not src_e or not tgt_e:
+            continue
+        s_name, _, s_desc = sanitize_kg_entity(src_e.name, src_e.entity_type, src_e.description or "")
+        t_name, _, t_desc = sanitize_kg_entity(tgt_e.name, tgt_e.entity_type, tgt_e.description or "")
+        if not s_name or not t_name or s_name.casefold() == t_name.casefold():
+            continue
+        if is_aviation_q and _CONSTRUCTION_SCAFFOLD_RE.search(f"{s_name} {t_name} {s_desc} {t_desc} {rel.description or ''}"):
+            continue
+        pair_key = (s_name.casefold(), t_name.casefold())
+        if pair_key in seen_rel_pairs:
+            continue
+        # Drop completely irrelevant 1-hop hub neighbors when we already have query-relevant relations
+        if q_terms and not (rel.source_entity_id in seed_ids and rel.target_entity_id in seed_ids):
+            hay = f"{s_name} {t_name} {rel.relation_type} {rel.description or ''}".casefold()
+            if not any(t in hay for t in q_terms) and len(relation_dicts) >= 4:
+                continue
+        seen_rel_pairs.add(pair_key)
+        relation_dicts.append(
+            {
+                "id": str(rel.id),
+                "source": s_name,
+                "target": t_name,
+                "relation_type": normalize_kg_relation_type(rel.relation_type),
+                "description": (rel.description or "").strip(),
+                "weight": float(rel.weight or 1.0),
+            }
+        )
+        if len(relation_dicts) >= 12:
+            break
+
+    entity_dicts: list[dict[str, Any]] = []
+    for ent in seed_entities:
+        cname, etype, desc = sanitize_kg_entity(ent.name, ent.entity_type, ent.description or "")
+        entity_dicts.append(
+            {
+                "id": str(ent.id),
+                "name": cname,
+                "entity_type": etype,
+                "description": desc,
+                "mention_count": ent.mention_count or 1,
+                "source_doc_ids": [str(x) for x in (ent.source_doc_ids or [])],
+            }
+        )
+
+    # Build clean, sentence-complete summary_text (never truncated mid-word)
     summary_lines: list[str] = []
+    total_chars = 0
+    max_summary_chars = 1100
     if entity_dicts:
-        summary_lines.append("【命中的科研知识图谱实体】")
-        for ed in entity_dicts:
-            desc_part = f"：{ed['description']}" if ed["description"] else ""
-            summary_lines.append(f"- {ed['name']}（{ed['entity_type']}）{desc_part}")
-    if relation_dicts:
-        summary_lines.append("【关联图谱关系路径】")
-        for rd in relation_dicts[:15]:
-            desc_part = f"（{rd['description']}）" if rd["description"] else ""
-            summary_lines.append(f"- {rd['source']} --[{rd['relation_type']}]--> {rd['target']}{desc_part}")
+        header = "【命中的科研知识图谱实体】"
+        summary_lines.append(header)
+        total_chars += len(header) + 1
+        for ed in entity_dicts[:6]:
+            desc_clean = (ed["description"] or "").strip()
+            if len(desc_clean) > 68:
+                desc_clean = desc_clean[:68].rstrip(" ，,;；、") + "。"
+            desc_part = f"：{desc_clean}" if desc_clean else ""
+            line = f"- {ed['name']}（{ed['entity_type']}）{desc_part}"
+            if total_chars + len(line) + 1 > max_summary_chars:
+                break
+            summary_lines.append(line)
+            total_chars += len(line) + 1
+    if relation_dicts and total_chars < max_summary_chars - 60:
+        header = "【关联图谱关系路径】"
+        summary_lines.append(header)
+        total_chars += len(header) + 1
+        for rd in relation_dicts[:10]:
+            desc_clean = (rd["description"] or "").strip()
+            if len(desc_clean) > 54:
+                desc_clean = desc_clean[:54].rstrip(" ，,;；、") + "。"
+            desc_part = f"（{desc_clean}）" if desc_clean else ""
+            line = f"- {rd['source']} --[{rd['relation_type']}]--> {rd['target']}{desc_part}"
+            if total_chars + len(line) + 1 > max_summary_chars:
+                break
+            summary_lines.append(line)
+            total_chars += len(line) + 1
 
     return {
         "entities": entity_dicts,

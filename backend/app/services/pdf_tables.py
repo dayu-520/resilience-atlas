@@ -19,6 +19,7 @@ from .table_schema import (
     make_stable_table_id,
     normalize_table_label,
 )
+from .text_cleaner import has_exotic_script_mojibake
 
 logger = logging.getLogger(__name__)
 
@@ -267,8 +268,50 @@ def _has_internal_vertical_rules(page, bbox: Bbox) -> bool:
     return False
 
 
+_TABLE_HEADER_FIG_RE = re.compile(r"(?:图\s*\d+|Fig(?:ure)?\.?\s*\d+)", re.IGNORECASE)
+_PROSE_SENTENCE_END_RE = re.compile(r"[。！？]|(?<=[a-z])\.\s+[A-Z]")
+
+
+def _table_looks_like_prose_or_garbled(
+    columns: tuple[str, ...],
+    rows: tuple[tuple[str, ...], ...],
+) -> bool:
+    """Reject pseudo-tables that swallowed body prose / figure captions or broken-font gibberish."""
+    all_text = " ".join(
+        cell for row in (columns, *rows[:25]) for cell in row if cell
+    )
+    if has_exotic_script_mojibake(all_text, min_exotic=6, min_ratio=0.10):
+        return True
+    header_cells = [c.strip() for c in columns if c and c.strip()]
+    if not header_cells:
+        return True
+    max_header_len = max(len(c) for c in header_cells)
+    total_header_len = sum(len(c) for c in header_cells)
+    header_joined = " ".join(header_cells)
+    sentence_ends = len(_PROSE_SENTENCE_END_RE.findall(header_joined))
+    # Reject tables whose header swallowed a multi-sentence body paragraph or figure caption
+    if max_header_len > 180 and sentence_ends >= 1:
+        return True
+    if total_header_len > 520 and sentence_ends >= 2:
+        return True
+    if any(len(c) > 45 and _TABLE_HEADER_FIG_RE.search(c) for c in header_cells):
+        return True
+    # Reject degenerate single-column-effective prose blocks (e.g. a boxed paragraph)
+    if len(columns) >= 2 and rows:
+        nonempty_cols = sum(
+            1
+            for col_idx in range(len(columns))
+            if (columns[col_idx].strip() or any(col_idx < len(r) and r[col_idx].strip() for r in rows))
+        )
+        if nonempty_cols < 2:
+            return True
+    return False
+
+
 def _ruled_grid_looks_corrupted(page, bbox: Bbox, columns: tuple[str, ...], rows: tuple[tuple[str, ...], ...]) -> bool:
-    """Reject find_tables() outputs that hallucinate vertical splits across unruled text (e.g. 'Nu | mber')."""
+    """Reject find_tables() outputs that hallucinate vertical splits across unruled text or swallow prose/gibberish."""
+    if _table_looks_like_prose_or_garbled(columns, rows):
+        return True
     if _has_internal_vertical_rules(page, bbox):
         return False
     # Without internal vertical rules, check if columns have empty headers or mid-word ASCII splits.
@@ -459,7 +502,11 @@ def _flatten_grid(
     leader = grid[0][0] if depth else None
     label_width = (
         leader.column_span
-        if leader and columns[: leader.column_span] == (columns[0],) * leader.column_span
+        if (
+            leader
+            and 1 < leader.column_span < len(columns)
+            and columns[: leader.column_span] == (columns[0],) * leader.column_span
+        )
         else 1
     )
     notes: list[str] = []
@@ -754,6 +801,224 @@ def _contains_caption_or_toc(fragments: Iterable[tuple[Bbox, str]]) -> bool:
     return False
 
 
+def _join_wrapped_cell(prev: str, nxt: str) -> str:
+    if not prev:
+        return nxt
+    if not nxt:
+        return prev
+    if re.search(rf"{_CJK}$", prev) and re.match(rf"^{_CJK}", nxt):
+        return f"{prev}{nxt}"
+    return f"{prev} {nxt}"
+
+
+def _parse_wrapped_three_line_grid(
+    page_number: int,
+    bbox: Bbox,
+    header_bands: list[list[tuple[Bbox, str]]],
+    body: list[list[tuple[Bbox, str]]],
+    *,
+    minimum_rows: int,
+    page_dict: dict,
+) -> PdfTable | None:
+    """Recover academic three-line tables whose prose cells wrap across multiple lines.
+
+    Standard `_parse_text_grid` requires every body row to have >=2 fragments on the same baseline,
+    which drops nearly all humanities/planning literature comparison tables where one wide column
+    wraps onto continuation lines. When top/header/bottom rules already frame the table, derive
+    column intervals from header fragments + x-projection gutters and merge wrapped continuations.
+    """
+    if not header_bands or len(body) < minimum_rows:
+        return None
+
+    # 1. Merge closely adjacent header spans on the lowest header band (leaf column headers)
+    leaf_band = sorted(header_bands[-1], key=lambda item: item[0][0])
+    header_cols: list[tuple[Bbox, str]] = []
+    for box, text in leaf_band:
+        if header_cols and box[0] - header_cols[-1][0][2] <= 8.0:
+            pbox, ptxt = header_cols[-1]
+            header_cols[-1] = (_union_box((pbox, box)), _join_wrapped_cell(ptxt, text))
+        else:
+            header_cols.append((box, text))
+
+    # If leaf header has < 2 distinct columns, try merging all header bands by x-cluster
+    if len(header_cols) < 2 and len(header_bands) > 1:
+        all_h = sorted((item for band in header_bands for item in band), key=lambda item: item[0][0])
+        header_cols = []
+        for box, text in all_h:
+            if header_cols and box[0] <= header_cols[-1][0][2] + 8.0:
+                pbox, ptxt = header_cols[-1]
+                header_cols[-1] = (_union_box((pbox, box)), _join_wrapped_cell(ptxt, text))
+            else:
+                header_cols.append((box, text))
+
+    width = len(header_cols)
+    if not (2 <= width <= 10):
+        return None
+
+    # 2. Compute column boundaries using header intervals refined by body fragment x-coverage
+    col_x0 = [box[0] for box, _ in header_cols]
+    col_x1 = [box[2] for box, _ in header_cols]
+    # Check if header columns are strictly ordered with positive gap
+    if any(col_x0[i + 1] - col_x1[i] < 2.0 for i in range(width - 1)):
+        return None
+
+    # Also locate x-projection gutters across body fragments so centered narrow headers
+    # over wide body columns align with actual column splits
+    all_body_boxes = [box for band in body for box, _ in band]
+    x_min, x_max = int(bbox[0]), int(bbox[2]) + 1
+    if x_max - x_min < 40:
+        return None
+    coverage = [0] * (x_max - x_min)
+    for bx0, _, bx1, _ in all_body_boxes:
+        s = max(0, int(bx0) - x_min)
+        e = min(x_max - x_min, int(bx1) - x_min + 1)
+        for p in range(s, e):
+            coverage[p] += 1
+
+    boundaries: list[float] = []
+    for i in range(width - 1):
+        # Search for lowest-coverage gutter between the centers of col i and col i+1
+        c_left = int(((col_x0[i] + col_x1[i]) / 2.0) - x_min)
+        c_right = int(((col_x0[i + 1] + col_x1[i + 1]) / 2.0) - x_min)
+        if c_right - c_left < 8:
+            return None
+        search_lo = max(0, c_left + 2)
+        search_hi = min(len(coverage) - 1, c_right - 2)
+        if search_lo >= search_hi:
+            boundaries.append((col_x1[i] + col_x0[i + 1]) / 2.0)
+            continue
+        min_cov = min(coverage[search_lo : search_hi + 1])
+        # Pick the midpoint of the widest minimal-coverage run
+        best_run = (search_lo, search_lo)
+        cur_start: int | None = None
+        for p in range(search_lo, search_hi + 1):
+            if coverage[p] <= min_cov:
+                if cur_start is None:
+                    cur_start = p
+            else:
+                if cur_start is not None:
+                    if (p - 1 - cur_start) >= (best_run[1] - best_run[0]):
+                        best_run = (cur_start, p - 1)
+                    cur_start = None
+        if cur_start is not None and (search_hi - cur_start) >= (best_run[1] - best_run[0]):
+            best_run = (cur_start, search_hi)
+        gutter_x = x_min + (best_run[0] + best_run[1]) / 2.0
+        boundaries.append(gutter_x)
+
+    if any(boundaries[i + 1] - boundaries[i] < 14.0 for i in range(len(boundaries) - 1)):
+        return None
+
+    def col_of(box: Bbox) -> int:
+        # Use left-biased anchor for wide wrapped cells so left-aligned columns stay in their column
+        anchor = box[0] + min(8.0, (box[2] - box[0]) * 0.25)
+        return sum(anchor > edge for edge in boundaries)
+
+    # 3. Assign header bands to columns
+    headers: list[tuple[str, ...]] = []
+    physical: list[PdfTableCell] = []
+    for r_idx, band in enumerate(header_bands):
+        h_cols: list[list[str]] = [[] for _ in range(width)]
+        for box, text in band:
+            c = col_of(box)
+            h_cols[c].append(text)
+            physical.append(PdfTableCell(r_idx, c, 1, 1, text, box))
+        headers.append(tuple(" ".join(dict.fromkeys(parts)) for parts in h_cols))
+    columns = tuple(" / ".join(dict.fromkeys(filter(None, parts))) for parts in zip(*headers))
+    if sum(bool(c.strip()) for c in columns) < 2:
+        return None
+
+    # 4. Group visual body bands into logical rows (merging wrapped continuation lines)
+    band_gaps: list[float] = []
+    for prev_b, cur_b in zip(body, body[1:]):
+        gap = min(b[1] for b, _ in cur_b) - max(b[3] for b, _ in prev_b)
+        if gap > 0:
+            band_gaps.append(gap)
+    typical_line_gap = median(band_gaps) if band_gaps else 3.0
+
+    logical_rows: list[list[str]] = []
+    logical_boxes: list[list[list[Bbox]]] = []
+    prev_bottom: float | None = None
+
+    for band in body:
+        row_cells = [""] * width
+        row_boxes: list[list[Bbox]] = [[] for _ in range(width)]
+        for box, text in band:
+            c = col_of(box)
+            row_cells[c] = _join_wrapped_cell(row_cells[c], text)
+            row_boxes[c].append(box)
+        if not any(row_cells):
+            continue
+
+        cur_top = min(b[1] for b, _ in band)
+        cur_bottom = max(b[3] for b, _ in band)
+        nonempty_cols = [i for i, v in enumerate(row_cells) if v]
+
+        is_continuation = False
+        if logical_rows:
+            prev_row = logical_rows[-1]
+            v_gap = (cur_top - prev_bottom) if prev_bottom is not None else 999.0
+            # Continuation heuristics for wrapped prose cells in three-line tables:
+            # (a) Column 0 is empty while previous row has Column 0 -> clearly a wrapped line of the same entry
+            # (b) Only 1 column is populated and vertical gap is close to tight line wrapping
+            # (c) Column 0 continues an unclosed sentence/phrase with tight spacing and right columns also wrap
+            if not row_cells[0] and prev_row[0]:
+                is_continuation = True
+            elif len(nonempty_cols) == 1 and v_gap <= max(5.5, typical_line_gap * 1.45):
+                is_continuation = True
+            elif (
+                v_gap <= max(4.2, typical_line_gap * 1.15)
+                and len(nonempty_cols) < width
+                and not _NUMERIC_DATA.match(row_cells[0])
+                and prev_row[0]
+                and not prev_row[0].endswith(("。", ".", "）", ")"))
+                and len(row_cells[0]) <= 12
+                and all(row_cells[i] == "" or prev_row[i] != "" for i in nonempty_cols)
+            ):
+                is_continuation = True
+
+        if is_continuation:
+            for i in range(width):
+                if row_cells[i]:
+                    logical_rows[-1][i] = _join_wrapped_cell(logical_rows[-1][i], row_cells[i])
+                    logical_boxes[-1][i].extend(row_boxes[i])
+        else:
+            logical_rows.append(row_cells)
+            logical_boxes.append(row_boxes)
+        prev_bottom = cur_bottom
+
+    if len(logical_rows) < minimum_rows:
+        return None
+    # Ensure at least half of logical rows populate >=2 columns so prose blocks never masquerade as tables
+    multi_col_rows = sum(1 for r in logical_rows if sum(1 for v in r if v) >= 2)
+    if multi_col_rows < max(minimum_rows, int(len(logical_rows) * 0.6)):
+        return None
+
+    rows_tuple = tuple(tuple(r) for r in logical_rows)
+    if _table_looks_like_prose_or_garbled(columns, rows_tuple):
+        return None
+
+    for r_i, (r_vals, r_bxs) in enumerate(zip(logical_rows, logical_boxes)):
+        for c_i, val in enumerate(r_vals):
+            if not val:
+                continue
+            cbox = _union_box(r_bxs[c_i]) if r_bxs[c_i] else bbox
+            physical.append(PdfTableCell(r_i + len(headers), c_i, 1, 1, val, cbox))
+
+    issues: list[str] = []
+    if any("符号待核" in cell.text or "字符待核" in cell.text for cell in physical):
+        issues.append("unreadable_glyph")
+    return PdfTable(
+        page_number,
+        bbox,
+        tuple(physical),
+        tuple(headers),
+        columns,
+        rows_tuple,
+        method="three_line",
+        quality_issues=tuple(dict.fromkeys(issues)),
+    )
+
+
 def _three_line_tables(
     page,
     page_dict: dict,
@@ -767,12 +1032,12 @@ def _three_line_tables(
         peers = [
             y
             for x0, y, x1 in rules[index + 1 :]
-            if 4 <= y - top <= 570 and abs(x0 - left) <= 3 and abs(x1 - right) <= 3
+            if 4 <= y - top <= 640 and abs(x0 - left) <= 5 and abs(x1 - right) <= 5
         ]
         if len(peers) < 2:
             continue
         for bottom in reversed(peers[:10]):
-            if not 22 <= bottom - top <= 570:
+            if not 22 <= bottom - top <= 640:
                 continue
             bbox = (left, top, right, bottom)
             if any(_substantial_overlap(bbox, old) for old in taken):
@@ -783,15 +1048,15 @@ def _three_line_tables(
                 continue
             caption, label, caption_box, caption_raw_boxes = _caption_for_table(bbox, captions)
             minimum = 2 if caption else 3
-            internal = [y for y in peers if y < bottom and y - top <= 78]
+            internal = [y for y in peers if y < bottom and y - top <= 96]
             for header_end in reversed(internal[:3]):
-                body = _row_bands(_between(fragments, left, header_end + 0.5, right, bottom - 0.5))
-                if len(body) < minimum or bottom - max(box[3] for box, _ in body[-1]) > 24:
+                body = _row_bands(_between(fragments, left - 2, header_end + 0.5, right + 2, bottom - 0.5))
+                if len(body) < minimum or bottom - max(box[3] for box, _ in body[-1]) > 32:
                     continue
                 start = top
                 header_bands = []
                 for edge in (y for y in internal if y <= header_end):
-                    header = _between(fragments, left, start + 0.5, right, edge - 0.5)
+                    header = _between(fragments, left - 2, start + 0.5, right + 2, edge - 0.5)
                     if header:
                         header_bands.append(sorted(header, key=lambda item: (round(item[0][3] / 3), item[0][0])))
                     start = edge
@@ -804,6 +1069,17 @@ def _three_line_tables(
                     minimum_rows=minimum,
                     page_dict=page_dict,
                 )
+                if table is None and caption:
+                    table = _parse_wrapped_three_line_grid(
+                        page.number + 1,
+                        bbox,
+                        header_bands,
+                        body,
+                        minimum_rows=minimum,
+                        page_dict=page_dict,
+                    )
+                if table and _table_looks_like_prose_or_garbled(table.columns, table.rows):
+                    table = None
                 if table and (
                     caption or sum(any(_NUMERIC_DATA.match(text) for text in row[1:]) for row in table.rows) >= 2
                 ):

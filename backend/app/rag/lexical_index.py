@@ -22,6 +22,7 @@ from ..services.markdown_tables import (
 from .lexical import (
     _QUANTITATIVE_QUERY_RE,
     _extract_query_phrases,
+    _fold_latin_diacritics,
     _phrase_boost,
     _quant_factor,
     _term_weight,
@@ -30,6 +31,20 @@ from .lexical import (
 from .query_plan import extract_exact_refs
 
 TABLE_SEPARATOR = re.compile(r"(?m)^[ \t]*\|(?:[ \t]*:?-{2,}:?[ \t]*\|){2,}")
+_APPROX_METRIC_RE = re.compile(r"([\u4e00-\u9fff]{4,})(数量|面积|长度|高度|宽度|容量|比例|距离|覆盖率)")
+_TABLE_CONTRADICTORY_QUALIFIER_RE = re.compile(
+    r"东西南北上下内外大小轻重高低一二三四甲乙丙丁主辅|室内|室外|工作日|周末|夜间|白天|高架|表面|地上|地下|男|女"
+)
+_TABLE_SINGLE_QUALIFIERS = frozenset("东西南北上下内外大小轻重高低一二三四甲乙丙丁主辅")
+
+
+def _table_has_contradictory_qualifier(a: str, b: str) -> bool:
+    for token in (a, b):
+        if any(ch in _TABLE_SINGLE_QUALIFIERS for ch in token):
+            return True
+        if _TABLE_CONTRADICTORY_QUALIFIER_RE.search(token):
+            return True
+    return False
 
 
 def axis_text(text: str) -> str:
@@ -133,16 +148,35 @@ class TableIndex:
             for table, row, mask in self.rows.get(prefix, ()):
                 if refs and table.refs.isdisjoint(refs):
                     continue
-                if row not in topic:
-                    continue
-                if row.isascii() and not re.search(r"(?<![a-z0-9])" + re.escape(row) + r"(?![a-z0-9])", topic):
-                    continue
+                is_exact_row = True
+                matched_row_len = len(row)
+                if row in topic:
+                    if row.isascii() and not re.search(r"(?<![a-z0-9])" + re.escape(row) + r"(?![a-z0-9])", topic):
+                        continue
+                else:
+                    # Conservative shared-prefix + measure fallback (e.g. '垂直起降场地数量' <-> '垂直起降位数量'),
+                    # rejecting contradictory qualifiers (大型/小型, 高架/表面, etc.).
+                    metric = _APPROX_METRIC_RE.fullmatch(row)
+                    if not metric:
+                        continue
+                    subject, measure = metric.groups()
+                    approx_hit = False
+                    for n in range(len(subject), max(4, len(subject) - 2) - 1, -1):
+                        m = re.search(re.escape(subject[:n]) + r"([\u4e00-\u9fff]{0,2})" + measure, topic)
+                        if m and not _table_has_contradictory_qualifier(subject[n:], m.group(1)):
+                            approx_hit = True
+                            matched_row_len = n + len(measure)
+                            break
+                    if not approx_hit:
+                        continue
+                    is_exact_row = False
                 column = max((
                     len(label) for j, aliases in enumerate(table.headers) if mask & (1 << j)
                     for label in aliases if label in topic and label not in row
                 ), default=0)
                 if column or refs:
-                    score = len(row) + column + (100 if column else 0)
+                    bonus = (100 if is_exact_row else 80) if column else 0
+                    score = matched_row_len + column + bonus
                     scores[table.ordinal] = max(scores.get(table.ordinal, 0), score)
         return scores
 
@@ -163,7 +197,7 @@ class LexicalShard:
         tokens = tokenize_bilingual(text)
         self.ids.append(chunk_id)
         self.lengths.append(len(tokens))
-        lower = text.lower()
+        lower = _fold_latin_diacritics(text).lower()
         self.texts.append(lower)
         self.quant.append(_quant_factor(lower))
         if "|" in text and TABLE_SEPARATOR.search(text):

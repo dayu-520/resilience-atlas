@@ -11,6 +11,8 @@ import type {
   DocumentMarkdownResponse,
   IdentifyResult,
   KGBuildStatus,
+  KGRefineResult,
+  GraphInsightData,
   KnowledgeGraphData,
   LiteratureAskResponse,
   LiteratureCitation,
@@ -355,8 +357,34 @@ export const api = {
       `/workspaces/${workspaceId}/knowledge-graph${queryStr ? `?${queryStr}` : ''}`,
     )
   },
-  buildKnowledgeGraph: (workspaceId: string, input: { doc_id?: string | null; force?: boolean } = {}) =>
+  buildKnowledgeGraph: (
+    workspaceId: string,
+    input: { doc_id?: string | null; project_id?: string | null; force?: boolean; auto_refine?: boolean } = {},
+  ) =>
     request<KGBuildStatus>(`/workspaces/${workspaceId}/knowledge-graph/build`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  refineKnowledgeGraph: (
+    workspaceId: string,
+    input: { project_id?: string | null; use_llm?: boolean; similarity_threshold?: number } = {},
+  ) =>
+    request<KGRefineResult>(`/workspaces/${workspaceId}/knowledge-graph/refine`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+  graphAiInsight: (
+    workspaceId: string,
+    input: {
+      view_type: 'kg' | 'cooccurrence' | 'topic_chord'
+      project_id?: string | null
+      exclude_doc_ids?: string[]
+      method?: string
+      num_topics?: number
+      refresh?: boolean
+    },
+  ) =>
+    request<GraphInsightData>(`/workspaces/${workspaceId}/literature/graph-insight`, {
       method: 'POST',
       body: JSON.stringify(input),
     }),
@@ -368,6 +396,7 @@ export const api = {
       topN?: number
       minFreq?: number
       minCooccurrence?: number
+      useAiRefine?: boolean
       projectId?: string | null
       excludeDocIds?: string[]
       useSaved?: boolean
@@ -378,6 +407,7 @@ export const api = {
     if (params.topN) qs.set('top_n', String(params.topN))
     if (params.minFreq) qs.set('min_freq', String(params.minFreq))
     if (params.minCooccurrence) qs.set('min_cooccurrence', String(params.minCooccurrence))
+    if (typeof params.useAiRefine === 'boolean') qs.set('use_ai_refine', params.useAiRefine ? 'true' : 'false')
     if (params.projectId) qs.set('project_id', params.projectId)
     if (params.excludeDocIds?.length) qs.set('exclude_doc_ids', params.excludeDocIds.join(','))
     if (params.useSaved) qs.set('use_saved', 'true')
@@ -390,7 +420,7 @@ export const api = {
   literatureTopicChord: (
     workspaceId: string,
     params: {
-      method?: 'lda' | 'louvain'
+      method?: 'lda' | 'louvain' | 'semantic'
       numTopics?: number
       termsPerTopic?: number
       minFreq?: number

@@ -37,10 +37,10 @@ flowchart TD
 | 层次 | 关键文件 / 目录 | 职责说明 |
 | --- | --- | --- |
 | **前端 GIS 工作台** | `MapCanvas.tsx`, `LayerPanel.tsx`, `DataPanel.tsx`, `StylePanel.tsx`, `FloatingLegend.tsx`, `IdentifyCard.tsx`, `coordTransform.ts`, `mapStyles.ts`, `ramps.ts`, `localRepository.ts` | 矢量/栅格渲染、WGS-84/GCJ-02 自动纠偏、唯一值/分级/色带制图、动态图例、双击行政区识别、IndexedDB 本地离线工作台 |
-| **前端文献与分析** | `LiteraturePanel.tsx`, `DocumentReaderModal.tsx`, `LiteratureAnswer.tsx`, `MarkdownTable.tsx`, `MathRenderer.tsx`, `KnowledgeGraphView.tsx`, `CooccurrenceView.tsx`, `TopicChordView.tsx` | 文献库管理、Markdown/PDF/切片三标签阅读器、流式溯源问答、语义表格与 KaTeX 公式渲染、图谱/共现/弦图交互分析 |
+| **前端文献与分析** | `LiteraturePanel.tsx`, `DocumentReaderModal.tsx`, `LiteratureAnswer.tsx`, `MarkdownTable.tsx`, `MathRenderer.tsx`, `KnowledgeGraphView.tsx`, `CooccurrenceView.tsx`, `TopicChordView.tsx`, `GraphInsightPanel.tsx`, `VizTypographyPanel.tsx` | 文献库管理、Markdown/PDF/切片三标签阅读器、流式溯源问答、语义表格与 KaTeX 公式渲染、动态类别图谱/共现/三模式弦图、AI 脉络洞察与分层排版控制 |
 | **前端协作与治理** | `AuthScreen.tsx`, `TeamPanel.tsx`, `ReviewCenterPanel.tsx`, `PlatformAdminDashboard.tsx`, `SettingsPanel.tsx` | 注册/登录/入驻申请、工作室成员与资产管理、待审队列、独立平台管理员后台、双主题切换 |
 | **后端空间引擎** | `ingestion.py`, `routers/datasets.py`, `services/dataset_export.py`, `services/coord_transform.py`, `scripts/seed_admin_regions.py` | Shapefile/GeoJSON/GeoTIFF 入库、EPSG 规范化、COG 预览、PostGIS 空间范围检索与行政区识别、WGS-84/GCJ-02 多格式导出 |
-| **后端文献与分析** | `rag/*`, `services/markdown_converter.py`, `services/pdf_tables.py`, `services/ocr_engine.py`, `services/knowledge_graph.py`, `services/bibliometrics.py`, `services/topic_chord.py` | 异步入库队列、表格/图表/公式/OCR 解析、混合检索、LangGraph 问答与确定性核验、知识图谱、CiteSpace 指标与主题弦图 |
+| **后端文献与分析** | `rag/*`, `services/markdown_converter.py`, `services/pdf_tables.py`, `services/ocr_engine.py`, `services/knowledge_graph.py`, `services/graph_ai.py`, `services/bibliometrics.py`, `services/topic_chord.py` | 异步入库队列、表格/图表/公式/OCR 解析、混合检索、LangGraph 问答与确定性核验、动态类别知识图谱、AI 精炼与洞察、CiteSpace 指标与三模式主题弦图 |
 
 ---
 
@@ -55,7 +55,7 @@ flowchart TD
 | **账号与工作室** | `users`, `blocked_users`, `workspaces`, `memberships`, `workspace_applications` | Argon2 密码哈希、账号封禁状态、工作室唯一 slug、成员三级角色、入驻申请审批流 |
 | **课题与空间数据** | `research_projects`, `datasets`, `admin_regions` | 按 `scope`（`dataset` / `literature`）区分课题；`datasets.footprint` 与 `admin_regions.geom` 均建有 PostGIS **GiST 空间索引**；记录坐标系、字段统计、血缘 `lineage` 与共享 `style` |
 | **学术文献与会话** | `documents`, `document_chunks`, `literature_sessions`, `literature_messages` | `documents.content_sha256` 去重哈希、`index_revision` 版本号、`ingest_job` 队列状态；`document_chunks` 存父子层级切片、页码/章节/图表信息及可选 `pgvector` 向量；会话消息持久化引用、核验结果与作用域快照 |
-| **图谱与分析缓存** | `kg_entities`, `kg_relations`, `analysis_snapshots` | 7 类领域实体与关系溯源；按用户权限作用域与语料指纹隔离存储图谱/共现/弦图快照 |
+| **图谱与分析缓存** | `kg_entities`, `kg_relations`, `analysis_snapshots` | 语料自适应动态实体类别与关系溯源；按用户权限作用域与语料指纹隔离存储图谱/共现/弦图及 AI 洞察快照 |
 
 ### MinIO 对象路径约定
 - 空间数据原件、矢量 GeoJSON 预览与栅格 COG 预览：`{workspace_id}/datasets/{dataset_id}/...`

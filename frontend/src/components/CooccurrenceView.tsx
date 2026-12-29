@@ -1141,16 +1141,16 @@ export function CooccurrenceView({
           refreshLabel="更新共现"
         />
 
-        <GraphInsightPanel
-          workspaceId={workspaceId}
-          viewType="cooccurrence"
-          projectId={filterProjectId}
-          excludeDocIds={excludeDocIds}
-          disabled={!data || data.nodes.length === 0}
-          onNotify={onNotify}
-        />
-
         <div className="kg-sidebar-scroll">
+          <GraphInsightPanel
+            workspaceId={workspaceId}
+            viewType="cooccurrence"
+            projectId={filterProjectId}
+            excludeDocIds={excludeDocIds}
+            disabled={!data || data.nodes.length === 0}
+            onNotify={onNotify}
+          />
+
           {/* Literature Corpus & Per-Document Exclude Filter */}
           <CorpusFilterSection
             projects={projects}

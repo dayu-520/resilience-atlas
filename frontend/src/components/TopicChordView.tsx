@@ -1370,18 +1370,19 @@ export function TopicChordView({
           refreshLabel="更新弦图"
         />
 
-        <GraphInsightPanel
-          workspaceId={workspaceId}
-          viewType="topic_chord"
-          projectId={selectedProjectId}
-          excludeDocIds={excludedDocIds}
-          method={method}
-          numTopics={numTopics}
-          disabled={!data || data.topics.length === 0}
-          onNotify={onNotify}
-        />
+        <div className="kg-sidebar-scroll">
+          <GraphInsightPanel
+            workspaceId={workspaceId}
+            viewType="topic_chord"
+            projectId={selectedProjectId}
+            excludeDocIds={excludedDocIds}
+            method={method}
+            numTopics={numTopics}
+            disabled={!data || data.topics.length === 0}
+            onNotify={onNotify}
+          />
 
-        {/* Corpus Scope & Per-Document Filter */}
+          {/* Corpus Scope & Per-Document Filter */}
         <CorpusFilterSection
           documents={documents}
           projects={projects}
@@ -1504,6 +1505,8 @@ export function TopicChordView({
           onReset={resetTypo}
           defaultOpen={true}
         />
+
+        </div>
 
         {/* Actions: CiteSpace Table, AI Naming & Publication Export */}
         <div className="kg-sidebar-actions chord-actions">

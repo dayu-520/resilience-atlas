@@ -62,9 +62,9 @@ export function GraphInsightPanel({
   return (
     <div
       style={{
-        marginTop: '10px',
+        flexShrink: 0,
         padding: '10px',
-        borderRadius: '8px',
+        borderRadius: '10px',
         border: '1px solid rgba(99, 102, 241, 0.25)',
         background: 'rgba(99, 102, 241, 0.05)',
         fontSize: '12px',

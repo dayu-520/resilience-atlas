@@ -1800,6 +1800,8 @@ html[data-theme='dark'] .lit-kpi-strip article {
   width: 274px;
   flex: 0 0 274px;
   height: 100%;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1901,10 +1903,31 @@ html[data-theme='dark'] .kg-mode-pill button.active {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-right: 2px;
+  padding-right: 4px;
+}
+
+.kg-sidebar-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.kg-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.kg-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.kg-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
 .kg-side-block {

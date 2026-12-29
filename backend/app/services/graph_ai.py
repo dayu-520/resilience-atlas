@@ -160,7 +160,7 @@ def _choose_primary_entity(cluster: list[KGEntity]) -> tuple[KGEntity, str, str]
 async def _adjudicate_entity_clusters_with_llm(
     client: LLMClient,
     clusters: list[dict[str, Any]],
-    allowed_types: tuple[str, ...],
+    active_types: list[str] | tuple[str, ...],
 ) -> dict[int, dict[str, Any]]:
     """Ask LLM in compact batches to adjudicate medium-confidence candidate synonym clusters."""
     if not clusters or not client.is_configured:
@@ -171,14 +171,18 @@ async def _adjudicate_entity_clusters_with_llm(
     sem = asyncio.Semaphore(3)
     decisions: dict[int, dict[str, Any]] = {}
 
-    types_str = "、".join(allowed_types)
+    types_str = "、".join(t for t in active_types if t) if active_types else ""
+    type_guidance = (
+        f"最准确的语义类别 `entity_type`（优先从当前语料已有类别中选择：{types_str}；若均不贴合可给出简洁中文类别名 2-8 字）"
+        if types_str
+        else "最准确的简洁中文语义类别 `entity_type`（2-8 字，贴合该实体所属学科）"
+    )
     sys_prompt = (
-        "你是科研知识图谱语义消歧专家。输入若干实体候选簇（可能包含中英文同义词、大小写/缩写变体、或被误聚在一起的不同概念）。\n"
+        "你是跨学科科研知识图谱语义消歧专家。输入若干实体候选簇（可能包含中英文同义词、大小写/缩写变体、或被误聚在一起的不同概念）。\n"
         "请对每个簇给出严格 JSON 裁决：\n"
-        "- 若簇内实体指向同一科研概念（例如 `Vertiport` 与 `低空垂直起降场`、`PCM-DSL Optimization Model` 与 `PCM-DSL优化模型`），"
-        "设置 `action: \"merge\"`，给出最规范的中文主名 `canonical_name`（必要时带英文缩写如 `垂直起降场（Vertiport）`）和最准确的 `entity_type`（必须从以下类型中选择："
-        f"{types_str}）；\n"
-        "- 若簇内实体实际上是不同概念（如“起降场”与“航路”），设置 `action: \"split\"`；\n"
+        "- 若簇内实体指向同一科研概念（例如中英文等价概念、全称与缩写变体），"
+        f"设置 `action: \"merge\"`，给出最规范的中文主名 `canonical_name`（必要时带英文缩写）和{type_guidance}；\n"
+        "- 若簇内实体实际上是不同概念，设置 `action: \"split\"`；\n"
         "- 若簇内全是无意义泛词/论文标题/噪音，设置 `action: \"drop\"`。\n"
         '严格仅输出 JSON 对象：{"decisions": [{"cluster_id": 0, "action": "merge|split|drop", "canonical_name": "...", "entity_type": "..."}]}'
     )
@@ -223,6 +227,66 @@ async def _adjudicate_entity_clusters_with_llm(
     return decisions
 
 
+async def consolidate_entity_types_with_llm(
+    client: LLMClient,
+    type_profiles: list[dict[str, Any]],
+    *,
+    max_types: int = 8,
+) -> dict[str, str]:
+    """Consolidate fragmented or synonymous dynamic KG entity categories into 5-8 clean,
+    corpus-authentic categories so the graph legend and filters stay crisp."""
+    if not client.is_configured or len(type_profiles) <= max_types:
+        return {}
+
+    sys_prompt = (
+        "你是知识图谱本体归并专家。下方列表展示当前文献图谱中自动形成的实体类别、节点数量及代表实体。\n"
+        f"由于类别数量偏多或存在近义拆分，请基于这些真实实体内容，将它们收敛合并为 5-{max_types} 个语义清晰、互斥、贴合本批资料学科主题的简洁中文大类（每个类名 2-8 字）。\n"
+        "要求：\n"
+        "1. 每个输入类别都必须映射到某个最终大类；\n"
+        "2. 保留已有高质量大类名，仅合并近义/过细/边缘类别；严禁套用与代表实体无关的行业标签。\n"
+        '严格仅输出 JSON：{"mapping": {"原类别名": "合并后规范大类名"}}'
+    )
+    compact = [
+        {
+            "type": p["type"],
+            "count": int(p.get("count", 0)),
+            "samples": list(p.get("samples", []))[:6],
+        }
+        for p in type_profiles[:36]
+    ]
+    try:
+        res = await asyncio.wait_for(
+            client.complete(
+                messages=[
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": json.dumps({"categories": compact}, ensure_ascii=False)},
+                ],
+                temperature=0.0,
+                max_tokens=900,
+                response_format={"type": "json_object"},
+                extra_body={"enable_thinking": False},
+            ),
+            timeout=25.0,
+        )
+        parsed = _parse_json_object(res.content or "")
+        if not parsed:
+            return {}
+        raw_map = parsed.get("mapping")
+        if not isinstance(raw_map, dict):
+            return {}
+        out: dict[str, str] = {}
+        known_sources = {str(p["type"]) for p in type_profiles}
+        for src, dst in raw_map.items():
+            s = str(src or "").strip()
+            d = re.sub(r"\s+", " ", str(dst or "")).strip(" \t\r\n：:、，,。;；\"'“”()（）[]【】")[:20]
+            if s in known_sources and 2 <= len(d) <= 16:
+                out[s] = d
+        return out
+    except Exception as exc:
+        logger.warning("KG 动态类别自动收敛跳过: %s", exc)
+        return {}
+
+
 async def refine_knowledge_graph_with_ai(
     db: AsyncSession,
     workspace_id: uuid.UUID,
@@ -236,9 +300,10 @@ async def refine_knowledge_graph_with_ai(
     embedding_client: EmbeddingClient | None = None,
 ) -> KGRefineResultOut:
     """Perform cross-lingual embedding clustering + batched LLM adjudication to deduplicate
-    KG entities, remove paper-title/generic noise, correct entity types, and merge parallel edges."""
+    KG entities, remove paper-title/generic noise, consolidate dynamic categories, and merge parallel edges."""
     from .knowledge_graph import (
-        KG_ENTITY_TYPES,
+        _clean_dynamic_type_label,
+        _is_legacy_fixed_type,
         canonical_kg_entity_name,
         normalize_kg_relation_type,
         sanitize_kg_entity,
@@ -413,6 +478,13 @@ async def refine_knowledge_graph_with_ai(
                 )
 
     # 4. Run batched LLM adjudication on medium-confidence clusters (cap at top 120 most impactful clusters)
+    active_type_counter = Counter(
+        _clean_dynamic_type_label(e.entity_type)
+        for e in surviving
+        if _clean_dynamic_type_label(e.entity_type)
+    )
+    active_types = [t for t, _ in active_type_counter.most_common(12)]
+
     client = llm_client or get_llm_client()
     used_llm = False
     llm_decisions: dict[int, dict[str, Any]] = {}
@@ -424,10 +496,9 @@ async def refine_knowledge_graph_with_ai(
         for new_cid, c in enumerate(llm_review_clusters):
             c["cluster_id"] = new_cid
         to_review = llm_review_clusters[:120]
-        llm_decisions = await _adjudicate_entity_clusters_with_llm(client, to_review, KG_ENTITY_TYPES)
+        llm_decisions = await _adjudicate_entity_clusters_with_llm(client, to_review, active_types)
         used_llm = bool(llm_decisions)
 
-    allowed_type_set = set(KG_ENTITY_TYPES)
     for item in llm_review_clusters:
         dec = llm_decisions.get(item["cluster_id"])
         ents = item["entities"]
@@ -443,8 +514,8 @@ async def refine_knowledge_graph_with_ai(
                 continue
             if action == "merge":
                 cname = str(dec.get("canonical_name") or "").strip()[:160] or None
-                ctype = str(dec.get("entity_type") or "").strip()
-                ctype = ctype if ctype in allowed_type_set else None
+                ctype = _clean_dynamic_type_label(str(dec.get("entity_type") or ""))
+                ctype = ctype if 2 <= len(ctype) <= 20 else None
                 auto_merge_clusters.append((ents, cname, ctype))
                 continue
             # action == "split": keep entities separate
@@ -492,18 +563,54 @@ async def refine_knowledge_graph_with_ai(
         if len(sample_merges) < 15:
             sample_merges.append({"primary": final_name, "type": final_type, "merged": merged_names[:6]})
 
-    # Sanitize types on remaining surviving entities
+    # Sanitize remaining surviving entities while preserving corpus-induced dynamic categories
+    surviving_final: list[KGEntity] = []
     for e in surviving:
         if e.id in noise_ids or e.id in remap:
             continue
-        cname, ctype, cdesc = sanitize_kg_entity(e.name, e.entity_type, e.description or "")
-        if ctype != e.entity_type and ctype in allowed_type_set:
+        is_dynamic = bool(_clean_dynamic_type_label(e.entity_type)) and not _is_legacy_fixed_type(e.entity_type)
+        cname, ctype, cdesc = sanitize_kg_entity(
+            e.name,
+            e.entity_type,
+            e.description or "",
+            dynamic_schema=is_dynamic,
+        )
+        if ctype and ctype != e.entity_type:
             e.entity_type = ctype
             types_corrected += 1
         if cname and cname != e.name:
             e.name = cname[:160]
         if cdesc and not e.description:
             e.description = cdesc
+        surviving_final.append(e)
+
+    # 5b. Consolidate fragmented dynamic categories if too many distinct labels accumulated (> 8)
+    if use_llm and client.is_configured and surviving_final:
+        by_type_entities: dict[str, list[KGEntity]] = defaultdict(list)
+        for e in surviving_final:
+            t = _clean_dynamic_type_label(e.entity_type) or "核心概念"
+            by_type_entities[t].append(e)
+        if len(by_type_entities) > 8:
+            profiles = [
+                {
+                    "type": t,
+                    "count": len(ents_list),
+                    "samples": [
+                        x.name
+                        for x in sorted(ents_list, key=lambda k: int(k.mention_count or 1), reverse=True)[:6]
+                    ],
+                }
+                for t, ents_list in sorted(by_type_entities.items(), key=lambda kv: len(kv[1]), reverse=True)
+            ]
+            type_remap = await consolidate_entity_types_with_llm(client, profiles, max_types=8)
+            if type_remap:
+                used_llm = True
+                for e in surviving_final:
+                    old_t = _clean_dynamic_type_label(e.entity_type)
+                    new_t = type_remap.get(old_t)
+                    if new_t and new_t != e.entity_type:
+                        e.entity_type = new_t
+                        types_corrected += 1
 
     # Redirect relations, normalize predicates, deduplicate parallel edges, and remove self-loops/dangling edges
     drop_entity_ids = noise_ids | set(remap.keys())

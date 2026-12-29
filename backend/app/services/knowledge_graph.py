@@ -6,6 +6,8 @@ import logging
 import math
 import re
 import uuid
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -324,18 +326,50 @@ def normalize_kg_relation_type(raw_rel: str) -> str:
     return _RELATION_CANONICAL_MAP.get(cleaned, cleaned or "相关")
 
 
+def _is_legacy_fixed_type(raw_type: str | None) -> bool:
+    return (raw_type or "").strip() in _ENTITY_TYPE_SET
+
+
+def _clean_dynamic_type_label(raw_type: str | None) -> str:
+    cleaned = re.sub(r"\s+", " ", (raw_type or "")).strip(" \t\r\n：:、，,。;；\"'“”()（）[]【】")
+    return cleaned[:24]
+
+
 def sanitize_kg_entity(
     name: str,
     entity_type: str,
     description: str,
     *,
     source_text: str | None = None,
+    allowed_types: Sequence[str] | None = None,
+    dynamic_schema: bool = False,
 ) -> tuple[str, str, str]:
-    """Enforce canonical naming, grounded acronym verification, and universal description-driven ontology types."""
+    """Enforce canonical naming, grounded acronym verification, and dynamic/legacy entity typing."""
     canon_name = canonical_kg_entity_name(name)
-    etype = _normalize_entity_type(entity_type)
+    raw_cleaned_type = _clean_dynamic_type_label(entity_type)
     desc = (description or "").strip()
 
+    # Dynamic corpus-induced category path: preserve domain-authentic types discovered from the uploaded corpus.
+    use_dynamic = bool(
+        dynamic_schema
+        or allowed_types
+        or (raw_cleaned_type and not _is_legacy_fixed_type(raw_cleaned_type) and len(raw_cleaned_type) > 4)
+    )
+    if use_dynamic:
+        etype = _normalize_entity_type(raw_cleaned_type, allowed_types=allowed_types, dynamic=True)
+        if canon_name in _AUTHORITATIVE_KG_DEFS:
+            _auth_type, auth_desc = _AUTHORITATIVE_KG_DEFS[canon_name]
+            if not desc or _HALLUCINATED_DEF_RE.search(desc) or len(desc) < 12:
+                desc = auth_desc
+        else:
+            if _HALLUCINATED_DEF_RE.search(desc):
+                desc = _HALLUCINATED_DEF_RE.sub("", desc).strip(" ，。,.;；()")
+            if source_text is not None:
+                desc = verify_acronym_expansion_grounded(canon_name, desc, source_text)
+        return canon_name, etype, desc
+
+    # Legacy fixed-9-type compatibility path (for pre-existing DB rows & legacy unit tests)
+    etype = _normalize_entity_type(entity_type)
     if canon_name in _AUTHORITATIVE_KG_DEFS:
         auth_type, auth_desc = _AUTHORITATIVE_KG_DEFS[canon_name]
         if not desc or _HALLUCINATED_DEF_RE.search(desc) or len(desc) < 12:
@@ -414,10 +448,40 @@ def _is_valid_kg_section(section_title: str | None, content: str | None) -> bool
     return True
 
 
-def _normalize_entity_type(raw_type: str | None) -> str:
-    cleaned = (raw_type or "").strip()
+def _normalize_entity_type(
+    raw_type: str | None,
+    *,
+    allowed_types: Sequence[str] | None = None,
+    dynamic: bool = False,
+) -> str:
+    cleaned = _clean_dynamic_type_label(raw_type)
+    if allowed_types:
+        valid_allowed = [_clean_dynamic_type_label(t) for t in allowed_types if _clean_dynamic_type_label(t)]
+        if cleaned and valid_allowed:
+            norm_clean = re.sub(r"[\s/\-—–·_]+", "", cleaned).casefold()
+            for cand in valid_allowed:
+                if cleaned == cand or norm_clean == re.sub(r"[\s/\-—–·_]+", "", cand).casefold():
+                    return cand
+            # Partial containment match against a unique induced category
+            sub_matches = [
+                cand
+                for cand in valid_allowed
+                if norm_clean and (norm_clean in re.sub(r"[\s/\-—–·_]+", "", cand).casefold()
+                                   or re.sub(r"[\s/\-—–·_]+", "", cand).casefold() in norm_clean)
+            ]
+            if len(sub_matches) == 1:
+                return sub_matches[0]
+        if len(cleaned) >= 2:
+            return cleaned
+        return valid_allowed[0] if valid_allowed else "核心概念"
+
+    if dynamic:
+        return cleaned if len(cleaned) >= 2 else "核心概念"
+
     if cleaned in _ENTITY_TYPE_SET:
         return cleaned
+    if not cleaned:
+        return "核心概念"
     mapping = {
         "设施": "基础设施/设施装备",
         "装备": "基础设施/设施装备",
@@ -443,10 +507,11 @@ def _normalize_entity_type(raw_type: str | None) -> str:
         "灾害": "灾害/风险因子",
         "风险": "灾害/风险因子",
     }
-    for key, target in mapping.items():
-        if key in cleaned:
-            return target
-    return "研究概念/理论"
+    if cleaned in mapping:
+        return mapping[cleaned]
+    if len(cleaned) >= 2:
+        return cleaned
+    return "核心概念"
 
 
 def _pack_chunks_for_kg(
@@ -559,6 +624,8 @@ def _parse_kg_json(
     raw: str,
     *,
     source_text: str | None = None,
+    allowed_types: Sequence[str] | None = None,
+    dynamic_schema: bool = False,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     text = _THINK_TAG_RE.sub("", (raw or "")).strip()
     if not text:
@@ -607,6 +674,8 @@ def _parse_kg_json(
             str(item.get("type") or item.get("entity_type") or ""),
             re.sub(r"\s+", " ", str(item.get("description") or "")).strip()[:600],
             source_text=source_text,
+            allowed_types=allowed_types,
+            dynamic_schema=dynamic_schema,
         )
         if not (2 <= len(name) <= 120) or is_noise_academic_term(name):
             continue
@@ -626,21 +695,135 @@ def _parse_kg_json(
     return entities, relations
 
 
+async def induce_corpus_entity_schema(
+    llm_client: LLMClient,
+    doc_samples: list[dict[str, str]],
+    *,
+    existing_types: Sequence[str] | None = None,
+    min_types: int = 5,
+    max_types: int = 8,
+) -> list[dict[str, str]]:
+    """Dynamically induce domain-authentic KG entity categories from the uploaded corpus itself,
+    instead of forcing a hardcoded fixed taxonomy across unrelated disciplines."""
+    if not doc_samples or not getattr(llm_client, "is_configured", False):
+        return []
+
+    sample_lines: list[str] = []
+    for idx, sample in enumerate(doc_samples[:14], start=1):
+        title = (sample.get("title") or "未命名文献").strip()[:100]
+        section = (sample.get("section") or "正文").strip()[:60]
+        excerpt = re.sub(r"\s+", " ", (sample.get("excerpt") or "").strip())[:320]
+        sample_lines.append(f"[{idx}] 《{title}》({section})：{excerpt}")
+
+    existing_clean = [
+        _clean_dynamic_type_label(t)
+        for t in (existing_types or [])
+        if _clean_dynamic_type_label(t)
+    ][:10]
+    existing_hint = (
+        f"\n当前工作区已有实体类别供增量兼容参考：{'、'.join(existing_clean)}。"
+        "若新文献属于同一主题可沿用合适类别；若出现新学科或新维度的核心内容，请自然补充或替换为更贴合本批文献的新类别。"
+        if existing_clean
+        else ""
+    )
+
+    system_prompt = (
+        "你是跨学科知识图谱本体（Schema）归纳专家。请仔细阅读用户上传文献的标题与正文抽样，"
+        f"完全依据这批文献的实际学科主题与内容结构，自动归纳出 {min_types}-{max_types} 个最贴合本批资料的核心实体类别。\n"
+        "设计原则：\n"
+        "1. 严禁套用与本批文献无关的固定行业分类；类别名称必须直接来自本批文献的真实领域视角（简洁中文 2-8 字，例如医学临床文献可归纳为「疾病与适应症」「药物与疗法」「生物标志物」「临床试验方法」「疗效指标」「作用机制」；商业财报可归纳为「核心业务」「财务指标」「风险因素」「监管政策」「竞争格局」；工程规划文献可归纳为「基础设施」「应用场景」「评价指标」「分析模型」「规划策略」等）；\n"
+        "2. 各类别语义边界清晰、互斥，能覆盖本批文献绝大多数核心实体；\n"
+        "3. 每个类别提供 15-35 字的简明边界说明，便于后续逐段抽取时归类一致。"
+        f"{existing_hint}\n"
+        '严格仅输出合法 JSON：{"categories":[{"name":"类别名","description":"该类别包含哪些核心实体"}]}'
+    )
+    user_prompt = "以下为本批待建图谱文献的抽样内容：\n\n" + "\n".join(sample_lines)
+
+    try:
+        raw = await _call_llm_with_backoff(
+            llm_client,
+            [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+            temperature=0.1,
+            max_tokens=900,
+        )
+    except Exception as exc:
+        logger.warning("动态归纳语料实体类别失败，将回退开放式动态归类: %s", exc)
+        return []
+
+    text = _THINK_TAG_RE.sub("", (raw or "")).strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+    parsed: dict[str, Any] | None = None
+    json_match = re.search(r"\{[\s\S]*\}", text)
+    if json_match:
+        try:
+            obj = json.loads(json_match.group(0))
+            if isinstance(obj, dict):
+                parsed = obj
+        except json.JSONDecodeError:
+            parsed = None
+    if not parsed:
+        return []
+
+    seen: set[str] = set()
+    categories: list[dict[str, str]] = []
+    for item in parsed.get("categories") or []:
+        if isinstance(item, str):
+            cname = _clean_dynamic_type_label(item)
+            cdesc = ""
+        elif isinstance(item, dict):
+            cname = _clean_dynamic_type_label(str(item.get("name") or item.get("category") or ""))
+            cdesc = re.sub(r"\s+", " ", str(item.get("description") or "")).strip()[:80]
+        else:
+            continue
+        if not (2 <= len(cname) <= 16):
+            continue
+        ckey = cname.casefold()
+        if ckey in seen:
+            continue
+        seen.add(ckey)
+        categories.append({"name": cname, "description": cdesc})
+        if len(categories) >= max_types:
+            break
+    return categories
+
+
 async def _extract_chunk_kg(
     llm_client: LLMClient,
     doc_title: str,
     section_title: str | None,
     content: str,
+    *,
+    schema_categories: Sequence[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    allowed_names = [
+        _clean_dynamic_type_label(c.get("name"))
+        for c in (schema_categories or [])
+        if isinstance(c, dict) and _clean_dynamic_type_label(c.get("name"))
+    ]
+    if allowed_names:
+        cat_lines = "\n".join(
+            f"- {c['name']}" + (f"：{c['description']}" if c.get("description") else "")
+            for c in (schema_categories or [])
+            if isinstance(c, dict) and _clean_dynamic_type_label(c.get("name"))
+        )
+        type_instruction = (
+            "本批文献已根据内容自动归纳出以下实体类别，请优先将抽取出的实体归入最契合的类别（若文中出现明确的新核心大类且上述类别均无法涵盖，可补充一个 2-8 字简洁中文类别名）：\n"
+            f"{cat_lines}\n"
+        )
+    else:
+        type_instruction = (
+            "请完全根据本文内容所属学科与主题，为每个实体赋予简洁规范的中文语义类别名（2-8 字，同一批概念保持类别名一致，例如「核心概念」「关键指标」「研究方法」「技术装备」「政策机制」或更贴合本文学科的专属类别名）。\n"
+        )
+
     system_prompt = (
-        "你是城市韧性与空间规划、低空基础设施领域的科研知识图谱抽取专家。请快速抽取核心学术概念、设施装备、应用场景、指标、模型与机理关系，仅输出合法 JSON。\n"
-        "实体类别限定为9类：基础设施/设施装备、应用场景/运行活动、研究概念/理论、评价指标、研究方法/空间模型、地理区域/案例地、空间数据源、政策/规划策略、灾害/风险因子。\n"
-        "分类规则：起降场/FATO/TLOF/安全网/消防设施/充电设施/机巢/航空器 归入「基础设施/设施装备」；城市通勤/应急救援/低空物流/医疗运输 归入「应用场景/运行活动」；严禁将普通基础设施标为「研究方法/空间模型」或「空间数据源」，严禁将通勤或用地可用性标为「灾害/风险因子」。\n"
-        "定义红线：严禁凭空编造英文缩写全称（FATO 为 Final Approach and Take-Off area 最终进近和起飞区，TLOF 为 Touchdown and Lift-Off area 接地和离地区）；若原文未给出英文全称，仅据原文撰写中文定义。\n"
-        '格式：{"entities":[{"name":"实体名","type":"9类之一","description":"<=45字定义"}],'
-        '"relations":[{"source":"源实体","target":"目标实体","relation":"简短规范动词（如包含/构成/配置/服务/约束/影响/支持/部署于/依据）","description":"<=45字依据"}]}\n'
-        "严格过滤：禁止抽取国家/行业/地方/团体/民航标准编号（如GB 50016、DB 43/T 2511—2022、T/SDTRB XXXX-2026、T/CCAATB 0062—2024、MH/T 5001、CCAR-117-R2）、图表与条款编号（如表4.2.2、图1.1、附录A、第X条）、纯数值单位（如30 min、12 h）、规范条文套话（如符合下列规定、现行国家标准、条文说明、强制性工程建设规范、XXXX）、法规/规范书名（如《...条例》、通用规范、可靠性鉴定标准、人民政府规章）、普通省市地名及政府部门名称（如山东省、深圳市、人民政府、公安机关）。\n"
-        "要求：每段抽取6-10个高价值科研概念实体与8-12条核心关系，尽量构建概念间的连通关系网络，source/target必须严格匹配entities中的name。"
+        "你是跨学科科研与知识管理图谱抽取专家。请依据给定文献正文，快速抽取高价值核心实体与机理/语义关系，严格仅输出合法 JSON。\n"
+        f"{type_instruction}"
+        "定义红线：严禁凭空编造英文缩写全称；若原文未给出英文全称，仅依据原文撰写简洁中文定义。\n"
+        '格式：{"entities":[{"name":"实体名","type":"实体类别名","description":"<=45字定义"}],'
+        '"relations":[{"source":"源实体","target":"目标实体","relation":"简短规范动词（如包含/构成/配置/服务/约束/影响/支持/依据/用于/驱动）","description":"<=45字依据"}]}\n'
+        "严格过滤：禁止抽取国家/行业/地方/团体标准编号（如GB 50016、DB 43/T 2511—2022、MH/T 5001）、图表与条款编号（如表4.2.2、图1.1、附录A、第X条）、纯数值单位（如30 min、12 h）、规范条文套话（如符合下列规定、现行国家标准、条文说明）、无意义泛词（如本文、本研究、新方法、实验结果）及整句论文标题。\n"
+        "要求：每段抽取6-10个高价值核心实体与8-12条核心关系，尽量构建概念间的连通关系网络，source/target必须严格匹配entities中的name。"
     )
     user_prompt = (
         f"文献：《{doc_title}》\n"
@@ -653,7 +836,12 @@ async def _extract_chunk_kg(
         temperature=0.0,
         max_tokens=1200,
     )
-    return _parse_kg_json(raw, source_text=content)
+    return _parse_kg_json(
+        raw,
+        source_text=content,
+        allowed_types=allowed_names or None,
+        dynamic_schema=True,
+    )
 
 
 def _merge_id_list(existing: list[Any] | None, new_id: str) -> list[str]:
@@ -859,6 +1047,42 @@ async def build_workspace_knowledge_graph(
         status_entry["updated_at"] = _now_utc()
         return status_entry
 
+    # Phase 1: Dynamically induce corpus-specific entity categories from the uploaded documents
+    # (instead of forcing a fixed domain taxonomy across unrelated corpora).
+    status_entry["current_doc_title"] = "正在根据文献内容自动归纳图谱实体类别..."
+    status_entry["progress"] = 3.0
+    status_entry["updated_at"] = _now_utc()
+
+    sample_briefs: list[dict[str, str]] = []
+    if extraction_jobs:
+        sample_count = min(14, len(extraction_jobs))
+        step_idx = (len(extraction_jobs) - 1) / max(1, sample_count - 1) if sample_count > 1 else 0.0
+        picked_indices = sorted({round(i * step_idx) for i in range(sample_count)})
+        for idx in picked_indices:
+            d_obj, w_obj = extraction_jobs[idx]
+            sample_briefs.append(
+                {
+                    "title": d_obj.title,
+                    "section": w_obj["section_title"],
+                    "excerpt": w_obj["content"][:360],
+                }
+            )
+    existing_type_counts = Counter(
+        _clean_dynamic_type_label(e.entity_type)
+        for e in existing_entities
+        if _clean_dynamic_type_label(e.entity_type)
+    )
+    existing_ref_types = (
+        [t for t, _ in existing_type_counts.most_common(8)]
+        if (not force and existing_type_counts)
+        else None
+    )
+    induced_schema = await induce_corpus_entity_schema(
+        client,
+        sample_briefs,
+        existing_types=existing_ref_types,
+    )
+
     status_entry["current_doc_title"] = target_docs[0].title
     status_entry["progress"] = 5.0
     status_entry["updated_at"] = _now_utc()
@@ -869,7 +1093,11 @@ async def build_workspace_knowledge_graph(
     ) -> tuple[Document, dict[str, Any], list[dict[str, str]], list[dict[str, str]], Exception | None]:
         try:
             ents, rels = await _extract_chunk_kg(
-                client, doc_obj.title, win_obj["section_title"], win_obj["content"]
+                client,
+                doc_obj.title,
+                win_obj["section_title"],
+                win_obj["content"],
+                schema_categories=induced_schema,
             )
             return doc_obj, win_obj, ents, rels, None
         except Exception as exc:
@@ -913,6 +1141,8 @@ async def build_workspace_knowledge_graph(
                     ent.source_doc_ids = _merge_id_list(ent.source_doc_ids, doc_id_str)
                     if primary_chunk_id:
                         ent.source_chunk_ids = _merge_id_list(ent.source_chunk_ids, primary_chunk_id)
+                    if force and ent_data.get("entity_type"):
+                        ent.entity_type = ent_data["entity_type"]
                     if ent_data["description"] and len(ent_data["description"]) > len(ent.description or ""):
                         ent.description = ent_data["description"]
                 dirty_entities[ent.id] = ent
@@ -1256,23 +1486,30 @@ def _fold_canonical_entities(
         comp_items = [valid_items[i] for i in comp_indices]
         combined_desc = "；".join(d for _, _, _, d in comp_items if d)
         combined_name = " ".join(cn for _, cn, _, _ in comp_items)
-        # Prefer authoritative type if any member is authoritative
-        auth_type = next((_AUTHORITATIVE_KG_DEFS[cn][0] for _, cn, _, _ in comp_items if cn in _AUTHORITATIVE_KG_DEFS), None)
-        if auth_type:
-            consensus_type = auth_type
+        dynamic_types = [
+            _clean_dynamic_type_label(et)
+            for _, _, et, _ in comp_items
+            if _clean_dynamic_type_label(et) and not _is_legacy_fixed_type(et)
+        ]
+        if dynamic_types:
+            # Preserve corpus-induced dynamic categories via weighted majority vote
+            consensus_type = Counter(dynamic_types).most_common(1)[0][0]
         else:
-            specific_types = [
-                _infer_universal_entity_type(cn, et, d)
-                for _, cn, et, d in comp_items
-            ]
-            # Pick non-generic type supported by combined component description
-            non_generic = [t for t in specific_types if t != "研究概念/理论"]
-            if non_generic:
-                # Re-arbitrate against combined description so infrastructure/metric/model/policy wins consistently
-                base_pick = max(set(non_generic), key=non_generic.count)
-                consensus_type = _infer_universal_entity_type(combined_name, base_pick, combined_desc)
+            # Legacy 9-type component compatibility
+            auth_type = next((_AUTHORITATIVE_KG_DEFS[cn][0] for _, cn, _, _ in comp_items if cn in _AUTHORITATIVE_KG_DEFS), None)
+            if auth_type:
+                consensus_type = auth_type
             else:
-                consensus_type = _infer_universal_entity_type(combined_name, "研究概念/理论", combined_desc)
+                specific_types = [
+                    _infer_universal_entity_type(cn, et, d)
+                    for _, cn, et, d in comp_items
+                ]
+                non_generic = [t for t in specific_types if t != "研究概念/理论"]
+                if non_generic:
+                    base_pick = max(set(non_generic), key=non_generic.count)
+                    consensus_type = _infer_universal_entity_type(combined_name, base_pick, combined_desc)
+                else:
+                    consensus_type = _infer_universal_entity_type(combined_name, "研究概念/理论", combined_desc)
 
         # Split component into:
         #   - zh_plus_acr_bucket: all CJK-containing entities + bare acronyms (when CJK exists in this component)

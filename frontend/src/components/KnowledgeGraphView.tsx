@@ -60,17 +60,9 @@ type ViewMode = '3d' | '2d'
 type Layout2D = 'force' | 'louvain' | 'core_ring'
 type LabelDensity = 'core' | 'balanced' | 'all'
 
-const ENTITY_TYPES = [
-  '研究概念/理论',
-  '评价指标',
-  '研究方法/空间模型',
-  '地理区域/案例地',
-  '空间数据源',
-  '政策/规划策略',
-  '灾害/风险因子',
-] as const
-
-const ENTITY_TYPE_COLORS: Record<string, string> = {
+const LEGACY_ENTITY_TYPE_COLORS: Record<string, string> = {
+  '基础设施/设施装备': '#06b6d4',
+  '应用场景/运行活动': '#14b8a6',
   '研究概念/理论': '#3b82f6',
   '评价指标': '#10b981',
   '研究方法/空间模型': '#a78bfa',
@@ -79,6 +71,23 @@ const ENTITY_TYPE_COLORS: Record<string, string> = {
   '政策/规划策略': '#f472b6',
   '灾害/风险因子': '#f43f5e',
 }
+
+const DYNAMIC_TYPE_PALETTE = [
+  '#3b82f6', // royal blue
+  '#10b981', // emerald
+  '#a78bfa', // violet
+  '#f59e0b', // amber
+  '#06b6d4', // cyan
+  '#f472b6', // pink
+  '#f43f5e', // rose
+  '#14b8a6', // teal
+  '#6366f1', // indigo
+  '#84cc16', // lime
+  '#fb923c', // orange
+  '#ec4899', // magenta
+  '#38bdf8', // sky
+  '#eab308', // gold
+]
 
 const COMMUNITY_PALETTE = [
   '#38bdf8', // luminous cyan
@@ -100,8 +109,20 @@ const TIER_LABELS: Record<string, { label: string; color: string }> = {
   periphery: { label: 'Periphery 边缘', color: '#3b82f6' },
 }
 
-function colorForType(entityType: string): string {
-  return ENTITY_TYPE_COLORS[entityType] || '#94a3b8'
+function stableHashIndex(text: string, mod: number): number {
+  let h = 0
+  for (let i = 0; i < text.length; i += 1) {
+    h = (h * 31 + text.charCodeAt(i)) >>> 0
+  }
+  return mod > 0 ? h % mod : 0
+}
+
+function colorForType(entityType: string, dynamicColorMap?: Map<string, string>): string {
+  if (!entityType) return '#94a3b8'
+  const mapped = dynamicColorMap?.get(entityType)
+  if (mapped) return mapped
+  if (LEGACY_ENTITY_TYPE_COLORS[entityType]) return LEGACY_ENTITY_TYPE_COLORS[entityType]
+  return DYNAMIC_TYPE_PALETTE[stableHashIndex(entityType, DYNAMIC_TYPE_PALETTE.length)]
 }
 
 function colorForCommunity(communityId: number | undefined): string {
@@ -708,6 +729,53 @@ export function KnowledgeGraphView({
     }
   }
 
+  // Dynamically derive corpus-induced entity types & collision-free colors from actual graph data
+  const entityTypes: string[] = useMemo(() => {
+    const counts = new Map<string, number>()
+    if (graphData?.stats?.type_counts) {
+      for (const [k, v] of Object.entries(graphData.stats.type_counts)) {
+        if (k && v > 0) counts.set(k, v)
+      }
+    }
+    if (graphData?.nodes) {
+      for (const n of graphData.nodes) {
+        if (n.entity_type && !counts.has(n.entity_type)) {
+          counts.set(n.entity_type, 1)
+        }
+      }
+    }
+    if (selectedType && !counts.has(selectedType)) {
+      counts.set(selectedType, 0)
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+      .map(([k]) => k)
+  }, [graphData, selectedType])
+
+  const entityTypeColorMap = useMemo(() => {
+    const map = new Map<string, string>()
+    const used = new Set<string>()
+    let paletteCursor = 0
+    for (const etype of entityTypes) {
+      const legacy = LEGACY_ENTITY_TYPE_COLORS[etype]
+      if (legacy && !used.has(legacy)) {
+        map.set(etype, legacy)
+        used.add(legacy)
+        continue
+      }
+      while (paletteCursor < DYNAMIC_TYPE_PALETTE.length && used.has(DYNAMIC_TYPE_PALETTE[paletteCursor])) {
+        paletteCursor += 1
+      }
+      const picked =
+        paletteCursor < DYNAMIC_TYPE_PALETTE.length
+          ? DYNAMIC_TYPE_PALETTE[paletteCursor++]
+          : DYNAMIC_TYPE_PALETTE[map.size % DYNAMIC_TYPE_PALETTE.length]
+      map.set(etype, picked)
+      used.add(picked)
+    }
+    return map
+  }, [entityTypes])
+
   // Derive Louvain communities list (prefer backend NetworkX Louvain communities)
   const communities: KGCommunity[] = useMemo(() => {
     if (!graphData) return []
@@ -716,7 +784,7 @@ export function KnowledgeGraphView({
     }
     const grouped = new Map<number, KGNode[]>()
     for (const n of graphData.nodes) {
-      const cid = n.community_id ?? Math.max(0, ENTITY_TYPES.indexOf(n.entity_type as (typeof ENTITY_TYPES)[number]))
+      const cid = n.community_id ?? Math.max(0, entityTypes.indexOf(n.entity_type))
       const list = grouped.get(cid) || []
       list.push(n)
       grouped.set(cid, list)
@@ -737,7 +805,7 @@ export function KnowledgeGraphView({
         }
       })
       .sort((a, b) => b.size - a.size)
-  }, [graphData])
+  }, [graphData, entityTypes])
 
   // Fit / Reset viewport smoothly (auto-calibrated to actual 3D & 2D spatial extent)
   const resetView = useCallback((immediate = false) => {
@@ -1124,7 +1192,7 @@ export function KnowledgeGraphView({
         ),
       )
       const commId =
-        n.community_id ?? Math.max(0, ENTITY_TYPES.indexOf(n.entity_type as (typeof ENTITY_TYPES)[number]))
+        n.community_id ?? Math.max(0, entityTypes.indexOf(n.entity_type))
       const commLabel = n.community_label || commLabelMap.get(commId) || n.entity_type
       return {
         ...n,
@@ -1287,7 +1355,7 @@ export function KnowledgeGraphView({
 
     apply2DTargets(simNodes, layout2DRef.current, true)
     resetView(true)
-  }, [graphData, communities, apply2DTargets, resetView])
+  }, [graphData, communities, entityTypes, apply2DTargets, resetView])
 
   // Update 2D layout when layout2D or spacing changes
   useEffect(() => {
@@ -2774,95 +2842,95 @@ export function KnowledgeGraphView({
           refreshLabel="更新图谱"
         />
 
-        {graphData && typeof graphData.stats.total_docs === 'number' && graphData.stats.total_docs > 0 && (
-          <div
-            style={{
-              fontSize: '12px',
-              padding: '6px 10px',
-              borderRadius: '6px',
-              marginTop: '6px',
-              background:
-                (graphData.stats.uncovered_docs ?? 0) > 0
-                  ? 'rgba(245, 158, 11, 0.12)'
-                  : 'rgba(16, 185, 129, 0.10)',
-              color: (graphData.stats.uncovered_docs ?? 0) > 0 ? '#b45309' : '#047857',
-            }}
-          >
-            文献入图覆盖：{graphData.stats.doc_coverage} / {graphData.stats.total_docs} 篇
-            {(graphData.stats.uncovered_docs ?? 0) > 0
-              ? `（尚有 ${graphData.stats.uncovered_docs} 篇未抽取，请点击构建图谱增量补齐）`
-              : '（已全量覆盖）'}
-          </div>
-        )}
-
-        <GraphInsightPanel
-          workspaceId={workspaceId}
-          viewType="kg"
-          projectId={filterProjectId}
-          excludeDocIds={excludeDocIds}
-          disabled={!nodeCount}
-          onNotify={onNotify}
-        />
-
-        {/* Search Input + Core Node Density Slider */}
-        <div className="search-box kg-side-search">
-          <Search size={13} />
-          <input
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSearchFocus()}
-            placeholder="搜索实体定位并聚焦…"
-          />
-          {searchQuery && (
-            <button type="button" className="kg-search-clear" onClick={() => setSearchQuery('')}>
-              <X size={12} />
-            </button>
-          )}
-        </div>
-
-        <label className="kg-slider-row kg-core-slider">
-          <div>
-            <span>核心节点数</span>
-            <b>{maxNodes}</b>
-          </div>
-          <input
-            type="range"
-            min={50}
-            max={220}
-            step={10}
-            value={maxNodes}
-            onChange={(e) => setMaxNodes(Number(e.target.value))}
-          />
-        </label>
-
-        {/* Live Build Progress HUD */}
-        {isBuilding && buildStatus && (
-          <div className="kg-build-hud" role="status">
-            <div className="kg-build-hud-head">
-              <span className="kg-build-title">
-                <LoaderCircle size={13} className="spin" />
-                <b>
-                  抽取中 ({buildStatus.processed_docs}/{buildStatus.total_docs})
-                </b>
-              </span>
-              <b>{Math.round(buildStatus.progress)}%</b>
-            </div>
-            <small className="kg-build-doc">{buildStatus.current_doc_title || '初始化抽取管线…'}</small>
-            <div className="kg-build-track">
-              <div
-                className="kg-build-fill"
-                style={{ width: `${Math.min(100, Math.max(4, buildStatus.progress))}%` }}
-              />
-            </div>
-            <div className="kg-build-counters">
-              <span>+{buildStatus.entities_created} 实体</span>
-              <span>+{buildStatus.relations_created} 关系</span>
-            </div>
-          </div>
-        )}
-
-        {/* Scrollable Sidebar Body: Corpus Filter + Louvain Communities + Type Filters + Visual Sliders */}
+        {/* Scrollable Sidebar Body: Coverage + AI Insight + Search + Corpus Filter + Communities + Type Filters + Visual Sliders */}
         <div className="kg-sidebar-scroll">
+          {graphData && typeof graphData.stats.total_docs === 'number' && graphData.stats.total_docs > 0 && (
+            <div
+              style={{
+                fontSize: '12px',
+                padding: '6px 10px',
+                borderRadius: '6px',
+                flexShrink: 0,
+                background:
+                  (graphData.stats.uncovered_docs ?? 0) > 0
+                    ? 'rgba(245, 158, 11, 0.12)'
+                    : 'rgba(16, 185, 129, 0.10)',
+                color: (graphData.stats.uncovered_docs ?? 0) > 0 ? '#b45309' : '#047857',
+              }}
+            >
+              文献入图覆盖：{graphData.stats.doc_coverage} / {graphData.stats.total_docs} 篇
+              {(graphData.stats.uncovered_docs ?? 0) > 0
+                ? `（尚有 ${graphData.stats.uncovered_docs} 篇未抽取，请点击构建图谱增量补齐）`
+                : '（已全量覆盖）'}
+            </div>
+          )}
+
+          <GraphInsightPanel
+            workspaceId={workspaceId}
+            viewType="kg"
+            projectId={filterProjectId}
+            excludeDocIds={excludeDocIds}
+            disabled={!nodeCount}
+            onNotify={onNotify}
+          />
+
+          {/* Search Input + Core Node Density Slider */}
+          <div className="search-box kg-side-search" style={{ flexShrink: 0 }}>
+            <Search size={13} />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && handleSearchFocus()}
+              placeholder="搜索实体定位并聚焦…"
+            />
+            {searchQuery && (
+              <button type="button" className="kg-search-clear" onClick={() => setSearchQuery('')}>
+                <X size={12} />
+              </button>
+            )}
+          </div>
+
+          <label className="kg-slider-row kg-core-slider" style={{ flexShrink: 0 }}>
+            <div>
+              <span>核心节点数</span>
+              <b>{maxNodes}</b>
+            </div>
+            <input
+              type="range"
+              min={50}
+              max={220}
+              step={10}
+              value={maxNodes}
+              onChange={(e) => setMaxNodes(Number(e.target.value))}
+            />
+          </label>
+
+          {/* Live Build Progress HUD */}
+          {isBuilding && buildStatus && (
+            <div className="kg-build-hud" role="status" style={{ flexShrink: 0 }}>
+              <div className="kg-build-hud-head">
+                <span className="kg-build-title">
+                  <LoaderCircle size={13} className="spin" />
+                  <b>
+                    抽取中 ({buildStatus.processed_docs}/{buildStatus.total_docs})
+                  </b>
+                </span>
+                <b>{Math.round(buildStatus.progress)}%</b>
+              </div>
+              <small className="kg-build-doc">{buildStatus.current_doc_title || '初始化抽取管线…'}</small>
+              <div className="kg-build-track">
+                <div
+                  className="kg-build-fill"
+                  style={{ width: `${Math.min(100, Math.max(4, buildStatus.progress))}%` }}
+                />
+              </div>
+              <div className="kg-build-counters">
+                <span>+{buildStatus.entities_created} 实体</span>
+                <span>+{buildStatus.relations_created} 关系</span>
+              </div>
+            </div>
+          )}
+
           <CorpusFilterSection
             projects={projects}
             documents={documents}
@@ -2920,10 +2988,17 @@ export function KnowledgeGraphView({
             )}
           </section>
 
-          {/* 7-Type Entity Filter Pills */}
+          {/* Dynamic Corpus-Induced Entity Category Filter Pills */}
           <section className="kg-side-block">
             <div className="kg-side-block-head">
-              <span>语义类别筛选</span>
+              <span>
+                语义类别筛选
+                {entityTypes.length > 0 && (
+                  <small style={{ marginLeft: '6px', opacity: 0.65, fontWeight: 400 }}>
+                    自动归纳 · {entityTypes.length}类
+                  </small>
+                )}
+              </span>
               {selectedType && (
                 <button type="button" className="text-button" onClick={() => setSelectedType('')}>
                   重置
@@ -2931,24 +3006,30 @@ export function KnowledgeGraphView({
               )}
             </div>
             <div className="kg-chip-strip">
-              {ENTITY_TYPES.map((etype) => {
-                const color = colorForType(etype)
-                const count = graphData?.stats.type_counts?.[etype] || 0
-                const active = selectedType === etype
-                return (
-                  <button
-                    key={etype}
-                    type="button"
-                    className={`kg-cat-chip ${active ? 'active' : ''}`}
-                    style={active ? { borderColor: color, background: `${color}22`, color } : undefined}
-                    onClick={() => setSelectedType(active ? '' : etype)}
-                  >
-                    <i style={{ background: color }} />
-                    <span>{etype}</span>
-                    {count > 0 && <em>{count}</em>}
-                  </button>
-                )
-              })}
+              {entityTypes.length > 0 ? (
+                entityTypes.map((etype) => {
+                  const color = colorForType(etype, entityTypeColorMap)
+                  const count = graphData?.stats.type_counts?.[etype] || 0
+                  const active = selectedType === etype
+                  return (
+                    <button
+                      key={etype}
+                      type="button"
+                      className={`kg-cat-chip ${active ? 'active' : ''}`}
+                      style={active ? { borderColor: color, background: `${color}22`, color } : undefined}
+                      onClick={() => setSelectedType(active ? '' : etype)}
+                    >
+                      <i style={{ background: color }} />
+                      <span>{etype}</span>
+                      {count > 0 && <em>{count}</em>}
+                    </button>
+                  )
+                })
+              ) : (
+                <span style={{ fontSize: '11px', opacity: 0.65 }}>
+                  构建图谱后将依据文献内容自动归纳实体类别
+                </span>
+              )}
             </div>
           </section>
 
@@ -3238,12 +3319,12 @@ export function KnowledgeGraphView({
                     <span
                       className="kg-type-badge"
                       style={{
-                        background: `${colorForType(selectedNode.entity_type)}22`,
-                        color: colorForType(selectedNode.entity_type),
-                        borderColor: `${colorForType(selectedNode.entity_type)}55`,
+                        background: `${colorForType(selectedNode.entity_type, entityTypeColorMap)}22`,
+                        color: colorForType(selectedNode.entity_type, entityTypeColorMap),
+                        borderColor: `${colorForType(selectedNode.entity_type, entityTypeColorMap)}55`,
                       }}
                     >
-                      <i style={{ background: colorForType(selectedNode.entity_type) }} />
+                      <i style={{ background: colorForType(selectedNode.entity_type, entityTypeColorMap) }} />
                       {selectedNode.entity_type}
                     </span>
                     {selectedNode.tier && TIER_LABELS[selectedNode.tier] && (
